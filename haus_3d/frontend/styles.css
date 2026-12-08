@@ -51,3 +51,11 @@ button.live-card{pointer-events:auto}.live-card.room{text-align:center}.live-car
 @media(prefers-reduced-motion:reduce){.shutter-slats{transition:none}}
 @media(max-width:680px){.live-card:not(.strip){padding:4px 5px;min-width:62px;max-width:128px}.live-primary{font-size:1.01rem}.live-title{font-size:.59rem}.live-reading{font-size:.59rem}.live-card.strip{top:7px;left:7px;padding:5px 7px}.live-date{display:none}}
 @media(max-width:620px){header{align-items:flex-start}#viewport{min-height:430px;height:calc(100dvh - 151px)}nav button{padding:5px 8px;min-height:36px}}
+
+#room-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:1}
+.room-pin{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;
+  display:grid;place-items:center;min-width:0;width:32px;height:32px;padding:0;
+  border-radius:50%;border:1px solid #86a7c7;background:#142639ee;color:#edf6ff;
+  font:700 19px/1 system-ui,sans-serif;box-shadow:0 2px 6px #0007}
+.room-pin[data-lit="true"]{border-color:#f5c46b;background:#46331cee;color:#ffe1a0}
+.room-pin:hover,.room-pin:focus-visible,.room-pin[aria-pressed="true"]{outline:2px solid #cfe7ff;outline-offset:2px}

@@ -316,10 +316,12 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
       if (mesh.children[0]) mesh.children[0].material.opacity = THREE.MathUtils.lerp(.47, .28, near);
     }
     renderer.render(scene, camera);
-    onFrame((id) => {
+    onFrame((id, lift = 0) => {
       const anchor = anchors.get(id);
       if (!anchor || !groups[anchor.floor]?.visible) return null;
-      projected.copy(anchor.point).project(camera);
+      projected.copy(anchor.point);
+      projected.y += lift;
+      projected.project(camera);
       const w = viewport.clientWidth, h = viewport.clientHeight;
       if (Math.abs(projected.x) > 1.06 || Math.abs(projected.y) > 1.06 || Math.abs(projected.z) > 1) return null;
       return { x: (projected.x + 1) * w / 2, y: (1 - projected.y) * h / 2 };

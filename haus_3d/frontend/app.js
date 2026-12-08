@@ -15,6 +15,7 @@ let roomSelection = null;
 let roomInfo = new Map();
 let states = new Map(), preview = false, stateSignature = '', saving = false;
 const designs = makeDeviceDesign(node, button, runAction);
+const roomPins = new Map();
 const cards = liveCards($('#live-layer'), node, (id) => { selected = id; renderSelection(); });
 
 function node(tag, text = '', className = '') {
@@ -65,15 +66,57 @@ function hasGeometry() {
   return model.objects.length || Object.values(model.levels).some(level => level.floors.length || level.boxes.length || level.windows.length);
 }
 
+function buildRoomPins() {
+  roomPins.clear();
+  const layer = $('#room-layer');
+  layer.replaceChildren();
+  for (const level of Object.values(model.levels)) {
+    for (const surface of level.floors) {
+      const id = surface.binding;
+      if (!id || !model.bindings[id] || !['floor', 'floor plain'].includes(surface.material) || roomPins.has(id)) continue;
+      const pin = button('⌂', () => selectObject(id));
+      pin.className = 'room-pin';
+      pin.hidden = true;
+      roomPins.set(id, pin);
+      layer.append(pin);
+    }
+  }
+  updateRoomPins();
+}
+
+function updateRoomPins() {
+  for (const [id, pin] of roomPins) {
+    const room = roomInfo.get(id);
+    const label = room?.label || model.bindings[id].name;
+    pin.setAttribute('aria-label', `Raum öffnen: ${label}`);
+    pin.setAttribute('aria-pressed', String(selected === id));
+    pin.title = label;
+    const entities = room?.entities ?? model.bindings[id].entities;
+    pin.dataset.lit = String(entities.some(entity => entity.startsWith('light.') && states.get(entity)?.state === 'on'));
+  }
+}
+
+function projectRoomPins(project) {
+  for (const [id, pin] of roomPins) {
+    const point = !editing && project(id, .42);
+    pin.hidden = !point;
+    if (point) {
+      pin.style.left = `${point.x}px`;
+      pin.style.top = `${point.y}px`;
+    }
+  }
+}
+
 function rebuildScene() {
   viewer?.dispose();
   viewer = null;
   welcome.hidden = Boolean(hasGeometry());
   updateCards();
+  buildRoomPins();
   if (!welcome.hidden) return;
   try {
     viewer = showHouse({ viewport: $('#viewport'), model, floor,
-      onSelect: selectObject, onPlace: placeObject, onFrame: cards.project });
+      onSelect: selectObject, onPlace: placeObject, onFrame(project) { cards.project(project); projectRoomPins(project); } });
     viewer.setStates(states, roomInfo);
   } catch (error) {
     announce('Die 3D-Ansicht konnte in diesem Browser nicht gestartet werden.');
@@ -192,6 +235,7 @@ function selectionEntities() {
 
 function selectObject(id) {
   selected = id;
+  updateRoomPins();
   roomSelection = isRoom(id) && !editing ? { id, pending: true } : null;
   renderSelection();
   if (!roomSelection) return;
@@ -327,6 +371,7 @@ async function placeObject(location) {
 async function refreshRooms() {
   try {
     roomInfo = new Map(Object.entries(await api('rooms')));
+    updateRoomPins();
     viewer?.setStates(states, roomInfo);
   } catch { /* Directly linked devices still work if the areas cannot be loaded. */ }
 }
@@ -361,6 +406,7 @@ async function init() {
     event.target.setAttribute('aria-pressed', String(editing));
     if (!editing && drawing) { drawing = false; viewer?.place(false); announce(); }
     $('#place').textContent = 'Im Modell platzieren';
+    viewer?.setStates(states, roomInfo);
     selectObject(selected);
   });
   $('#place').addEventListener('click', (event) => {
