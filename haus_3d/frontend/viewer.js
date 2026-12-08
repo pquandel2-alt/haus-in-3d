@@ -94,25 +94,42 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
       const bottom = Math.max(0, y - height / 2), top = Math.min(wall.height, y + height / 2);
       return right - left > .02 && top - bottom > .02 ? { left, right, bottom, top } : null;
     }).filter(Boolean);
-    const edges = [...new Set([0, ...cuts.flatMap(cut => [cut.left, cut.right]), wall.length])].sort((a, b) => a - b);
-    const normal = new THREE.Vector3(alongU ? 0 : wall.normal, 0, alongU ? wall.normal : 0);
-    const thickness = .16;
-    for (let index = 1; index < edges.length; index++) {
-      const left = edges[index - 1], right = edges[index];
-      const center = (left + right) / 2;
-      const holes = cuts.filter(cut => cut.left <= center && cut.right >= center).sort((a, b) => a.bottom - b.bottom);
-      let bottom = 0;
-      for (const hole of [...holes, { bottom: wall.height, top: wall.height }]) {
-        const height = hole.bottom - bottom;
-        if (height > .02 && right - left > .02) {
-          const dims = alongU ? [right - left, height, thickness] : [thickness, height, right - left];
-          const block = shape(new THREE.BoxGeometry(...dims), 'wall', null, group, { opacity: .36 });
-          block.position.set(u + (alongU ? center : 0), bottom + height / 2, v + (alongU ? 0 : center));
-          walls.push({ mesh: block, normal });
-        }
-        bottom = Math.max(bottom, hole.top);
+    const axis = values => [...new Set(values)].sort((a, b) => a - b);
+    const xs = axis([0, wall.length, ...cuts.flatMap(cut => [cut.left, cut.right])]);
+    const ys = axis([0, wall.height, ...cuts.flatMap(cut => [cut.bottom, cut.top])]);
+    const solid = xs.slice(1).map((right, i) => ys.slice(1).map((top, j) => {
+      const x = (xs[i] + right) / 2, y = (ys[j] + top) / 2;
+      return !cuts.some(cut => cut.left < x && x < cut.right && cut.bottom < y && y < cut.top);
+    }));
+
+    // Draw only the wall's exposed faces. Internal faces between cells create
+    // extra lines and overlapping transparent surfaces beside each opening.
+    const positions = [];
+    const face = (a, b, c, d) => positions.push(...a, ...b, ...c, ...a, ...c, ...d);
+    const front = .08, back = -.08;
+    for (let i = 0; i < solid.length; i++) {
+      for (let j = 0; j < solid[i].length; j++) {
+        if (!solid[i][j]) continue;
+        const x0 = xs[i], x1 = xs[i + 1], y0 = ys[j], y1 = ys[j + 1];
+        const a = [x0, y0, front], b = [x1, y0, front], c = [x1, y1, front], d = [x0, y1, front];
+        const e = [x0, y0, back], f = [x1, y0, back], g = [x1, y1, back], h = [x0, y1, back];
+        face(a, b, c, d);
+        face(f, e, h, g);
+        if (!solid[i - 1]?.[j]) face(e, a, d, h);
+        if (!solid[i + 1]?.[j]) face(b, f, g, c);
+        if (!solid[i][j - 1]) face(e, f, b, a);
+        if (!solid[i][j + 1]) face(d, c, g, h);
       }
     }
+    if (!positions.length) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+    const mesh = shape(geometry, 'wall', null, group, { opacity: .36 });
+    mesh.position.set(u, 0, v);
+    if (!alongU) mesh.rotation.y = -Math.PI / 2;
+    const normal = new THREE.Vector3(alongU ? 0 : wall.normal, 0, alongU ? wall.normal : 0);
+    walls.push({ mesh, normal });
   }
 
   for (const [level, data] of Object.entries(model.levels)) {
