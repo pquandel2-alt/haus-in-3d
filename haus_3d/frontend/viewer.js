@@ -50,6 +50,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   const anchors = new Map();
   const windows = [];
   const lamps = [];
+  const roomFloors = [];
   let visibleFloor = floor;
   let placing = false;
   let pinned = null;
@@ -77,6 +78,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     geom.rotateX(-Math.PI / 2);
     const mesh = shape(geom, surface.material, surface.binding, group);
     mesh.position.y = mat ? .015 : -depth;
+    if (surface.binding && ['floor', 'floor plain'].includes(surface.material)) roomFloors.push(mesh);
   }
 
   function registerWindow(mesh, width, height, depth, angle = 0) {
@@ -300,9 +302,10 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
 
   function highlight(mesh, fixed = false, active = true) {
     if (!mesh) return;
+    const roomLevel = mesh.userData.roomLevel ?? 0;
     const level = mesh.userData.lampLevel ?? 0;
-    mesh.material.emissive.set(active ? (fixed ? '#246780' : '#183945') : level ? '#e5a331' : 0);
-    mesh.material.emissiveIntensity = !active && level ? .6 + .5 * level : 1;
+    mesh.material.emissive.set(active ? (fixed ? '#246780' : '#183945') : level ? '#e5a331' : roomLevel ? '#c98932' : 0);
+    mesh.material.emissiveIntensity = active ? 1 : level ? .6 + .5 * level : roomLevel ? .16 + .28 * roomLevel : 1;
   }
   const cameraOffset = new THREE.Vector3(), wallCenter = new THREE.Vector3(), projected = new THREE.Vector3();
   function render() {
@@ -368,7 +371,12 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   setFloor(floor);
   return {
     setFloor, fit,
-    setStates(states) {
+    setStates(states, roomInfo = new Map()) {
+      for (const mesh of roomFloors) {
+        const linked = roomInfo.get(mesh.userData.binding)?.entities ?? [];
+        mesh.userData.roomLevel = Math.max(0, ...linked.filter(id => id.startsWith('light.')).map(id => lampLevel(states.get(id))));
+        highlight(mesh, mesh === pinned, mesh === pinned || mesh === hovered);
+      }
       for (const { mesh, glow } of lamps) {
         const linked = model.bindings[mesh.userData.binding]?.entities ?? [];
         const level = Math.max(0, ...linked.filter(id => id.startsWith('light.')).map(id => lampLevel(states.get(id))));

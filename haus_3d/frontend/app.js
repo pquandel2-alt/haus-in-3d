@@ -12,6 +12,7 @@ const domain = (entity) => entity.split('.')[0];
 const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
 let roomSelection = null;
+let roomInfo = new Map();
 let states = new Map(), preview = false, stateSignature = '', saving = false;
 const designs = makeDeviceDesign(node, button, runAction);
 const cards = liveCards($('#live-layer'), node, (id) => { selected = id; renderSelection(); });
@@ -52,6 +53,7 @@ async function save(next) {
     const saved = await api('model', 'PUT', { revision, model: next });
     ({ model, revision } = saved);
     updateCards();
+    void refreshRooms();
     return true;
   } catch (error) {
     announce(error.message);
@@ -72,7 +74,7 @@ function rebuildScene() {
   try {
     viewer = showHouse({ viewport: $('#viewport'), model, floor,
       onSelect: selectObject, onPlace: placeObject, onFrame: cards.project });
-    viewer.setStates(states);
+    viewer.setStates(states, roomInfo);
   } catch (error) {
     announce('Die 3D-Ansicht konnte in diesem Browser nicht gestartet werden.');
     console.error(error);
@@ -184,6 +186,7 @@ function selectionEntities() {
   const linked = model.bindings[selected]?.entities ?? [];
   if (!isRoom(selected)) return linked;
   if (roomSelection?.id === selected && roomSelection.entities) return roomSelection.entities;
+  if (roomInfo.has(selected)) return roomInfo.get(selected).entities;
   return linked.filter(entity => ['light', 'switch', 'fan', 'media_player', 'input_boolean'].includes(domain(entity)));
 }
 
@@ -209,7 +212,7 @@ function renderSelection() {
   selection.hidden = !binding;
   if (!binding) return;
   const head = node('div', '', 'selection-head');
-  head.append(node('h2', binding.name), button('Schließen', () => selectObject(null)));
+  head.append(node('h2', (!editing && isRoom(selected) && (roomSelection?.id === selected ? roomSelection.label : null)) || (!editing && roomInfo.get(selected)?.label) || binding.name), button('Schließen', () => selectObject(null)));
   selection.replaceChildren(head);
   if (!editing) {
     const entities = selectionEntities();
@@ -321,11 +324,18 @@ async function placeObject(location) {
   }
 }
 
+async function refreshRooms() {
+  try {
+    roomInfo = new Map(Object.entries(await api('rooms')));
+    viewer?.setStates(states, roomInfo);
+  } catch { /* Directly linked devices still work if the areas cannot be loaded. */ }
+}
+
 async function refreshStates(force = false) {
   try {
     states = new Map((await api('entities')).map(state => [state.entity_id, state]));
     cards.paint(cardValue);
-    viewer?.setStates(states);
+    viewer?.setStates(states, roomInfo);
     const signature = JSON.stringify(selectionEntities().map(entity => states.get(entity)));
     if (!editing && (force || (signature !== stateSignature && !selection.contains(document.activeElement)))) renderSelection();
     stateSignature = signature;
@@ -334,7 +344,7 @@ async function refreshStates(force = false) {
 
 async function init() {
   ({ model, revision, preview } = await api('model'));
-  rebuildScene(); announce(preview ? 'Lokale Vorschau · Gerätebefehle deaktiviert' : '');
+  rebuildScene(); void refreshRooms(); announce(preview ? 'Lokale Vorschau · Gerätebefehle deaktiviert' : '');
   for (const tab of document.querySelectorAll('[data-floor]')) tab.addEventListener('click', () => {
     floor = tab.dataset.floor;
     for (const control of document.querySelectorAll('[data-floor]')) control.setAttribute('aria-pressed', String(control === tab));

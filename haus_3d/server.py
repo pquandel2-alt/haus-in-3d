@@ -66,24 +66,43 @@ ROOMS_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
 {%- for area in areas() -%}
   {%- set ns.items = ns.items + [{"name": area_name(area), "entities": area_entities(area)}] -%}
 {%- endfor -%}
-{{ ns.items | to_json }}"""
+{%- set ns.groups = [] -%}
+{%- for entity in states.light if entity.attributes.entity_id is defined and entity.attributes.entity_id is not string -%}
+  {%- set ns.groups = ns.groups + [{"entity": entity.entity_id, "members": entity.attributes.entity_id}] -%}
+{%- endfor -%}
+{{ {"areas": ns.items, "groups": ns.groups} | to_json }}"""
+
+
+def room_devices_map(model):
+    room_ids = {surface["binding"] for level in model["levels"].values() for surface in level["floors"]
+                if surface["material"] in ("floor", "floor plain") and surface["binding"] in model["bindings"]}
+    registry = {"areas": [], "groups": []} if DEMO or not room_ids else ha_request("template", {"template": ROOMS_TEMPLATE})
+    areas = registry["areas"]
+    result = {}
+    for binding_id in room_ids:
+        binding = model["bindings"][binding_id]
+        label = binding["name"].strip().removeprefix("Fußbodenheizung ").strip()
+        name = label.casefold()
+        matches = [area for area in areas if area["name"].strip().casefold() == name]
+        if not matches and name == "wohnbereich":
+            # An open-plan model floor can represent multiple areas in HA.
+            matches = [area for area in areas if area["name"].strip().casefold() in {"wohnzimmer", "esszimmer", "küche"}]
+        local = [entity for entity in binding["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS]
+        mapped = {entity for area in matches for entity in area["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS}
+        lights = {entity for entity in mapped | set(local) if entity.startswith("light.")}
+        groups = {g["entity"] for g in registry["groups"] if g["members"] and set(g["members"]) <= lights}
+        result[binding_id] = {"matched": bool(matches), "label": label,
+                              "entities": list(dict.fromkeys(local + sorted(mapped | groups)))}
+    return result
 
 
 def room_devices(model, binding_id):
-    binding = model["bindings"].get(binding_id)
-    is_room = any(surface["binding"] == binding_id and surface["material"] in ("floor", "floor plain")
-                  for level in model["levels"].values() for surface in level["floors"])
-    if not binding or not is_room:
+    if binding_id not in model["bindings"] or not any(
+        surface["binding"] == binding_id and surface["material"] in ("floor", "floor plain")
+        for level in model["levels"].values() for surface in level["floors"]
+    ):
         return None
-    local = [entity for entity in binding["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS]
-    if DEMO:
-        return {"matched": False, "entities": local}
-    name = binding["name"].strip().casefold()
-    areas = ha_request("template", {"template": ROOMS_TEMPLATE})
-    matches = [area for area in areas if area["name"].strip().casefold() == name]
-    mapped = [entity for entity in matches[0]["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS] if len(matches) == 1 else []
-    return {"matched": len(matches) == 1, "entities": list(dict.fromkeys(local + sorted(mapped)))}
-
+    return room_devices_map(model).get(binding_id)
 
 def command(payload, model):
     require(isinstance(payload, dict), "Ungültige Geräteaktion.")
@@ -171,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
                 states = [] if DEMO else ha_request("states")
                 self.send(200, [{"entity_id": e["entity_id"], "state": e["state"],
                                  "attributes": {k: v for k, v in e.get("attributes", {}).items() if k in ATTRIBUTES}} for e in states])
+            elif method == "GET" and path == "/api/rooms":
+                self.send(200, room_devices_map(STORE.read()["model"]))
             elif method == "GET" and path == "/api/room":
                 binding_id = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
                 room = room_devices(STORE.read()["model"], binding_id)
