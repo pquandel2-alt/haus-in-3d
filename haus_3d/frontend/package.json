@@ -1,0 +1,9 @@
+{
+  "name": "rotating-house-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "esbuild app.js --bundle --format=esm --minify --outfile=dist/app.js && cp index.html styles.css dist/ && cp node_modules/three/LICENSE dist/THREE-LICENSE.txt" },
+  "dependencies": { "three": "0.187.0" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

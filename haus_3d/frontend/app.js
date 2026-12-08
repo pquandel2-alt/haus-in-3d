@@ -1,0 +1,321 @@
+import { showHouse } from './viewer.js';
+
+const $ = (selector) => document.querySelector(selector);
+const status = $('#status');
+const selection = $('#selection');
+const editor = $('#editor');
+const welcome = $('#welcome');
+const file = $('#file');
+const domain = (entity) => entity.split('.')[0];
+const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
+let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
+let states = new Map(), preview = false, stateSignature = '', saving = false;
+
+function node(tag, text = '', className = '') {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  element.className = className;
+  return element;
+}
+
+function button(text, onClick) {
+  const element = node('button', text);
+  element.type = 'button';
+  element.addEventListener('click', onClick);
+  return element;
+}
+
+function announce(message = '') {
+  status.hidden = !message;
+  status.textContent = message;
+}
+
+async function api(path, method = 'GET', body) {
+  const response = await fetch(`./api/${path}`, {
+    method, cache: 'no-store',
+    ...(body ? { headers: { 'Content-Type': 'application/json', 'X-Haus-3D': '1' }, body: JSON.stringify(body) } : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Anfrage fehlgeschlagen.');
+  return result;
+}
+
+async function save(next) {
+  if (saving) return false;
+  saving = true;
+  try {
+    const saved = await api('model', 'PUT', { revision, model: next });
+    ({ model, revision } = saved);
+    return true;
+  } catch (error) {
+    announce(error.message);
+    return false;
+  } finally { saving = false; }
+}
+
+function hasGeometry() {
+  return model.objects.length || Object.values(model.levels).some(level => level.floors.length || level.boxes.length || level.windows.length);
+}
+
+function rebuildScene() {
+  viewer?.dispose();
+  viewer = null;
+  welcome.hidden = Boolean(hasGeometry());
+  if (!welcome.hidden) return;
+  try {
+    viewer = showHouse({ viewport: $('#viewport'), model, floor,
+      onSelect(id) { selected = id; renderSelection(); }, onPlace: placeObject });
+  } catch (error) {
+    announce('Die 3D-Ansicht konnte in diesem Browser nicht gestartet werden.');
+    console.error(error);
+  }
+}
+
+const entityName = (id) => states.get(id)?.attributes.friendly_name ?? id;
+
+function translatedState(state) {
+  if (!state) return 'Kein Live-Zustand';
+  const value = state.state;
+  const unit = state.attributes.unit_of_measurement;
+  if (state.entity_id.startsWith('binary_sensor.') && ['door', 'window', 'opening', 'garage_door'].includes(state.attributes.device_class)) {
+    if (value === 'on') return 'Offen';
+    if (value === 'off') return 'Geschlossen';
+  }
+  const translated = { on: 'An', off: 'Aus', open: 'Offen', closed: 'Geschlossen', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' };
+  if (Object.hasOwn(translated, value)) return translated[value];
+  const degrees = state.attributes.current_temperature;
+  if (state.entity_id.startsWith('climate.') && Number.isFinite(degrees)) return `${numeric.format(degrees)} °C`;
+  return Number.isFinite(Number(value)) && unit ? `${numeric.format(Number(value))} ${unit}` : value;
+}
+
+async function runAction(control, entity, action, value) {
+  const object = selected;
+  control.disabled = true;
+  try {
+    await api('command', 'POST', { object, entity, action, value });
+    announce();
+    await refreshStates();
+  } catch (error) { announce(error.message); }
+  finally { control.disabled = false; }
+}
+
+function deviceControl(entity) {
+  const state = states.get(entity);
+  const title = node('div', '', 'entity-title');
+  title.append(node('strong', entityName(entity)), node('span', translatedState(state), 'state'));
+  const row = node('div', '', 'entity');
+  row.append(title);
+  if (!state || ['unavailable', 'unknown'].includes(state.state)) return row;
+  const actions = node('div', '', 'actions');
+  const add = (label, action, value) => {
+    const control = button(label, () => { void runAction(control, entity, action, value); });
+    actions.append(control);
+  };
+  switch (domain(entity)) {
+    case 'light': case 'switch': case 'input_boolean': case 'fan':
+      add('An', 'turn_on'); add('Aus', 'turn_off'); break;
+    case 'cover': {
+      const features = state.attributes.supported_features ?? 3;
+      if (features & 1) add('Öffnen', 'open_cover');
+      if (features & 2) add('Schließen', 'close_cover');
+      if (features & 8) add('Stopp', 'stop_cover');
+      if (features & 4) {
+        const label = node('label', 'Öffnung (%)');
+        const field = document.createElement('input');
+        field.type = 'number'; field.min = 0; field.max = 100; field.step = 1;
+        field.value = state.attributes.current_position ?? 0;
+        label.append(field);
+        const apply = button('Position setzen', () => {
+          if (field.value && field.reportValidity()) void runAction(apply, entity, 'set_cover_position', Number(field.value));
+        });
+        actions.append(label, apply);
+      }
+      break;
+    }
+    case 'climate': case 'water_heater': {
+      if (!Number.isFinite(state.attributes.temperature)) break;
+      const label = node('label', 'Solltemperatur');
+      const field = document.createElement('input');
+      field.type = 'number'; field.min = state.attributes.min_temp ?? 5; field.max = state.attributes.max_temp ?? 35;
+      field.step = state.attributes.target_temp_step ?? .5; field.value = state.attributes.temperature;
+      label.append(field);
+      const apply = button('Temperatur setzen', () => {
+        if (field.value && field.reportValidity()) void runAction(apply, entity, 'set_temperature', Number(field.value));
+      });
+      actions.append(label, apply);
+      break;
+    }
+    case 'media_player': add('An', 'turn_on'); add('Aus', 'turn_off'); add('Play/Pause', 'media_play_pause'); break;
+    case 'select': case 'input_select': {
+      const label = node('label', 'Einstellung');
+      const field = document.createElement('select');
+      for (const option of state.attributes.options ?? []) {
+        const element = node('option', option); element.value = option; field.append(element);
+      }
+      field.value = state.state;
+      label.append(field);
+      const apply = button('Übernehmen', () => { if (field.value) void runAction(apply, entity, 'select_option', field.value); });
+      actions.append(label, apply);
+      break;
+    }
+    case 'button': add('Ausführen', 'press'); break;
+    case 'scene': case 'script': add('Ausführen', 'turn_on'); break;
+  }
+  if (actions.childElementCount) row.append(actions);
+  return row;
+}
+
+function renderSelection() {
+  let binding = model.bindings[selected];
+  selection.hidden = !binding;
+  if (!binding) return;
+  const head = node('div', '', 'selection-head');
+  head.append(node('h2', binding.name), button('Schließen', () => { selected = null; renderSelection(); }));
+  selection.replaceChildren(head);
+  if (!editing) {
+    for (const entity of binding.entities) selection.append(deviceControl(entity));
+    if (!binding.entities.length) selection.append(node('p', 'Diesem Objekt sind noch keine Geräte zugeordnet.'));
+    return;
+  }
+  const id = selected;
+  const replacement = structuredClone(model);
+  binding = replacement.bindings[id];
+  const validateChanges = async (rebuild = false) => {
+    if (await save(replacement)) {
+      if (rebuild) rebuildScene();
+      renderSelection();
+    }
+  };
+  const nameLabel = node('label', 'Objektname');
+  const name = document.createElement('input');
+  name.value = binding.name; name.maxLength = 120; name.required = true;
+  nameLabel.append(name);
+  const object = replacement.objects.find(obj => obj.id === id);
+  const dimensions = object ? [
+    ['Breite', object.size, 0, .08, 12], ['Höhe', object.size, 1, .08, 12],
+    ['Drehung (°)', object, 'angle', -360, 360], ['Position X', object.position, 0, -200, 200],
+    ['Position Y', object.position, 1, -200, 200], ['Position Z', object.position, 2, -200, 200],
+  ] : [];
+  const fields = node('div', '', 'fields');
+  const inputs = dimensions.map(([label, target, key, min, max]) => {
+    const wrap = node('label', label);
+    const field = document.createElement('input');
+    field.type = 'number'; field.step = 'any'; field.min = min; field.max = max; field.required = true;
+    field.value = Math.round(target[key] * 100) / 100;
+    wrap.append(field); fields.append(wrap);
+    return [field, target, key];
+  });
+  const buttons = node('div', '', 'actions');
+  buttons.append(button('Objekt speichern', () => {
+    if (!name.reportValidity() || inputs.some(([field]) => !field.reportValidity())) return;
+    binding.name = name.value;
+    for (const [field, target, key] of inputs) target[key] = Number(field.value);
+    void validateChanges(Boolean(object));
+  }));
+  if (object) buttons.append(button('Objekt entfernen', async () => {
+    if (!confirm(`„${binding.name}“ aus dem Modell entfernen?`)) return;
+    replacement.objects = replacement.objects.filter(obj => obj.id !== id);
+    delete replacement.bindings[id];
+    if (await save(replacement)) { selected = null; rebuildScene(); renderSelection(); }
+  }));
+  selection.append(nameLabel, fields, buttons);
+  for (const entity of binding.entities) {
+    const item = node('div', '', 'binding');
+    item.append(node('span', entityName(entity)), button('Entfernen', () => {
+      binding.entities = binding.entities.filter(item => item !== entity);
+      void validateChanges();
+    }));
+    selection.append(item);
+  }
+  const label = node('label', 'Weitere Entität');
+  const input = document.createElement('input');
+  input.id = 'entity-choice'; input.setAttribute('list', 'entity-options'); input.placeholder = 'Name oder Entitäts-ID';
+  const choices = document.createElement('datalist');
+  choices.id = 'entity-options';
+  for (const [entity] of states) {
+    const item = node('option', entityName(entity)); item.value = entity; choices.append(item);
+  }
+  label.append(input, choices);
+  selection.append(label, button('Entität zuordnen', () => {
+    const entity = input.value.trim();
+    if (!/^[a-z0-9_]+\.[a-z0-9_]+$/.test(entity) || (!preview && !states.has(entity))) {
+      announce('Wähle eine Entität aus Home Assistant.'); return;
+    }
+    binding.entities = [...new Set([...binding.entities, entity])];
+    void validateChanges();
+  }));
+}
+
+async function placeObject(location) {
+  if (!drawing) return;
+  const next = structuredClone(model);
+  const kind = $('#kind').value;
+  const name = $('#kind').selectedOptions[0].textContent;
+  const id = crypto.randomUUID();
+  const size = { window: [1.05, 1.0], door: [.9, 2.0], light: [.38, .14] }[kind];
+  const position = location.position.map(value => Math.round(value * 100) / 100);
+  if (kind === 'light') position[1] = Math.max(position[1], 2.35);
+  else position[1] = Math.max(position[1], size[1] / 2);
+  next.objects.push({ id, floor: location.floor, kind, position, angle: location.angle, size });
+  next.bindings[id] = { name, entities: [] };
+  if (await save(next)) {
+    drawing = false;
+    $('#place').textContent = 'Im Modell platzieren';
+    selected = id;
+    rebuildScene(); renderSelection(); announce();
+  }
+}
+
+async function refreshStates() {
+  try {
+    states = new Map((await api('entities')).map(state => [state.entity_id, state]));
+    const signature = JSON.stringify(model.bindings[selected]?.entities.map(entity => states.get(entity)) ?? []);
+    if (!editing && signature !== stateSignature && !selection.contains(document.activeElement)) renderSelection();
+    stateSignature = signature;
+  } catch (error) { announce(error.message); }
+}
+
+async function init() {
+  ({ model, revision, preview } = await api('model'));
+  rebuildScene(); announce(preview ? 'Lokale Vorschau · Gerätebefehle deaktiviert' : '');
+  for (const tab of document.querySelectorAll('[data-floor]')) tab.addEventListener('click', () => {
+    floor = tab.dataset.floor;
+    for (const control of document.querySelectorAll('[data-floor]')) control.setAttribute('aria-pressed', String(control === tab));
+    selected = null; viewer?.setFloor(floor); renderSelection();
+  });
+  $('#reset').addEventListener('click', () => viewer?.fit());
+  $('#edit').addEventListener('click', (event) => {
+    editing = !editing; editor.hidden = !editing;
+    event.target.setAttribute('aria-pressed', String(editing));
+    if (!editing && drawing) { drawing = false; viewer?.place(false); announce(); }
+    $('#place').textContent = 'Im Modell platzieren';
+    renderSelection();
+  });
+  $('#place').addEventListener('click', (event) => {
+    if (!viewer) { announce('Importiere zuerst ein Modell.'); return; }
+    drawing = !drawing; viewer.place(drawing);
+    event.target.textContent = drawing ? 'Platzieren abbrechen' : 'Im Modell platzieren';
+    announce(drawing ? 'Tippe im Modell auf die gewünschte Stelle.' : '');
+  });
+  for (const id of ['#import', '#welcome-import']) $(id).addEventListener('click', () => file.click());
+  file.addEventListener('change', async () => {
+    const upload = file.files?.[0];
+    file.value = '';
+    if (!upload) return;
+    if (hasGeometry() && !confirm('Das gespeicherte Hausmodell durch diese Datei ersetzen?')) return;
+    try {
+      if (upload.size > 2_000_000) throw new Error('Die Datei darf höchstens 2 MB groß sein.');
+      if (await save(JSON.parse(await upload.text()))) { selected = null; drawing = false; rebuildScene(); renderSelection(); announce(); }
+    } catch (error) { announce(error.message); }
+  });
+  $('#export').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(model, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob); link.download = 'Haus-in-3D.model.json'; link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 500);
+  });
+  await refreshStates();
+  setInterval(refreshStates, 8000);
+}
+
+init().catch(error => announce(error.message));

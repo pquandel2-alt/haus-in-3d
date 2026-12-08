@@ -1,0 +1,178 @@
+import json
+import logging
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import connect
+
+from model import Conflict, ENTITY_ID, ModelStore, number, require, string_matches
+
+TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
+DEMO = os.environ.get("HAUS_3D_LOCAL_PREVIEW") == "1"
+DATA = Path(os.environ.get("HAUS_3D_DATA", "/data"))
+STATIC = Path(os.environ.get("HAUS_3D_STATIC", Path(__file__).parent / "static"))
+STORE = ModelStore(DATA / "model.json")
+PORT = int(os.environ.get("HAUS_3D_PORT", "8099"))
+MAX_BODY = 2_000_000
+ADMIN_LOCK = threading.Lock()
+ADMIN_CACHE = (0, set())
+SERVICES = {
+    "light": {"turn_on", "turn_off"}, "switch": {"turn_on", "turn_off"},
+    "cover": {"open_cover", "close_cover", "stop_cover", "set_cover_position"},
+    "climate": {"set_temperature"}, "water_heater": {"set_temperature"}, "fan": {"turn_on", "turn_off"},
+    "scene": {"turn_on"}, "script": {"turn_on"}, "button": {"press"},
+    "input_boolean": {"turn_on", "turn_off"}, "media_player": {"media_play_pause", "turn_on", "turn_off"},
+    "select": {"select_option"}, "input_select": {"select_option"},
+}
+ATTRIBUTES = {"friendly_name", "device_class", "unit_of_measurement", "current_position", "temperature",
+              "current_temperature", "min_temp", "max_temp", "target_temp_step", "brightness", "supported_features", "options"}
+
+
+def ha_request(path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = Request(f"http://supervisor/core/api/{path}", data=data,
+                  headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
+    with urlopen(req, timeout=9) as response:
+        return json.load(response)
+
+
+def authenticated_admin(user_id):
+    global ADMIN_CACHE
+    with ADMIN_LOCK:
+        now = time.monotonic()
+        if now >= ADMIN_CACHE[0]:
+            with connect("ws://supervisor/core/websocket", open_timeout=5, close_timeout=1, proxy=None) as ws:
+                require(json.loads(ws.recv(timeout=5)).get("type") == "auth_required")
+                ws.send(json.dumps({"type": "auth", "access_token": TOKEN}))
+                require(json.loads(ws.recv(timeout=5)).get("type") == "auth_ok")
+                ws.send('{"type":"config/auth/list","id":1}')
+                result = json.loads(ws.recv(timeout=5))
+                require(result.get("success") is True)
+            admins = {u["id"] for u in result["result"] if u.get("is_active") and not u.get("system_generated")
+                      and (u.get("is_owner") or "system-admin" in u.get("group_ids", []))}
+            ADMIN_CACHE = (now + 30, admins)
+        return user_id in ADMIN_CACHE[1]
+
+
+def command(payload, model):
+    require(isinstance(payload, dict), "Ungültige Geräteaktion.")
+    entity, action = payload.get("entity"), payload.get("action")
+    obj = payload.get("object")
+    require(string_matches(ENTITY_ID, entity) and isinstance(obj, str), "Wähle ein zugeordnetes Gerät.")
+    require(entity in model["bindings"].get(obj, {}).get("entities", []), "Das Gerät gehört nicht zu diesem Objekt.")
+    domain = entity.split(".", 1)[0]
+    require(isinstance(action, str) and action in SERVICES.get(domain, ()), "Diese Aktion ist für das Gerät nicht verfügbar.")
+    data = {"entity_id": entity}
+    if action == "set_cover_position":
+        value = payload.get("value")
+        require(type(value) is int and 0 <= value <= 100, "Die Position muss zwischen 0 und 100 liegen.")
+        data["position"] = value
+    elif action == "set_temperature":
+        value = payload.get("value")
+        state = ha_request(f"states/{entity}")
+        attributes = state.get("attributes", {})
+        require(number(value, attributes.get("min_temp", 5), attributes.get("max_temp", 35)),
+                "Die Solltemperatur liegt außerhalb des Gerätebereichs.")
+        data["temperature"] = value
+    elif action == "select_option":
+        value = payload.get("value")
+        state = ha_request(f"states/{entity}")
+        require(isinstance(value, str) and value in state.get("attributes", {}).get("options", []),
+                "Diese Einstellung ist für das Gerät nicht verfügbar.")
+        data["option"] = value
+    ha_request(f"services/{domain}/{action}", data)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send(self, code, message, content_type="application/json; charset=utf-8"):
+        data = message if isinstance(message, bytes) else json.dumps(message, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorize(self):
+        if DEMO and self.client_address[0] == "127.0.0.1":
+            return True
+        user = self.headers.get("X-Remote-User-Id", "")
+        if self.client_address[0] != "172.30.32.2" or not user or not authenticated_admin(user):
+            self.send(403, {"error": "Öffne die App als Administrator über Home Assistant."})
+            return False
+        return True
+
+    def body(self):
+        require(self.headers.get("X-Haus-3D") == "1" and self.headers.get_content_type() == "application/json",
+                "Ungültige Anfrage.")
+        length = int(self.headers.get("Content-Length", "0"))
+        require(0 < length <= MAX_BODY, "Die Datei darf höchstens 2 MB groß sein.")
+        data = json.loads(self.rfile.read(length))
+        require(isinstance(data, dict))
+        return data
+
+    def route(self, method):
+        try:
+            if not self.authorize():
+                return
+            path = urlsplit(self.path).path
+            if method == "GET" and path in ("/", "/index.html", "/app.js", "/styles.css"):
+                name = "index.html" if path == "/" else path[1:]
+                mime = {"index.html": "text/html", "app.js": "text/javascript", "styles.css": "text/css"}[name]
+                self.send(200, (STATIC / name).read_bytes(), f"{mime}; charset=utf-8")
+            elif method == "GET" and path == "/api/model":
+                self.send(200, {**STORE.read(), "preview": DEMO})
+            elif method == "PUT" and path == "/api/model":
+                body = self.body()
+                self.send(200, STORE.write(body.get("revision"), body.get("model")))
+            elif method == "GET" and path == "/api/entities":
+                states = [] if DEMO else ha_request("states")
+                self.send(200, [{"entity_id": e["entity_id"], "state": e["state"],
+                                 "attributes": {k: v for k, v in e.get("attributes", {}).items() if k in ATTRIBUTES}} for e in states])
+            elif method == "POST" and path == "/api/command":
+                require(not DEMO, "In der lokalen Vorschau sind keine Geräte verbunden.")
+                command(self.body(), STORE.read()["model"])
+                self.send(200, {"success": True})
+            else:
+                self.send(404, {"error": "Seite nicht gefunden."})
+        except Conflict as error:
+            self.send(409, {"error": str(error)})
+        except (ValueError, RecursionError) as error:
+            self.send(400, {"error": str(error)})
+        except (URLError, WebSocketException, TimeoutError, OSError):
+            logging.exception("Home Assistant or model storage unavailable")
+            self.send(503, {"error": "Home Assistant oder der Modellspeicher ist gerade nicht erreichbar."})
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_PUT(self):
+        self.route("PUT")
+
+    def do_POST(self):
+        self.route("POST")
+
+
+if __name__ == "__main__":
+    if not DEMO and not TOKEN:
+        raise SystemExit("SUPERVISOR_TOKEN fehlt.")
+    options = DATA / "options.json"
+    if options.is_file() and STORE.read()["revision"] == 0:
+        try:
+            initial = json.loads(options.read_text()).get("initial_model")
+            if initial:
+                saved = STORE.write(0, json.loads(initial))
+                print(f"Hausmodell importiert. Revision {saved['revision']}.", flush=True)
+        except (Conflict, ValueError, OSError):
+            logging.error("Das Startmodell konnte nicht importiert werden. Es kann über die Oberfläche geladen werden.")
+    ThreadingHTTPServer(("127.0.0.1" if DEMO else "0.0.0.0", PORT), Handler).serve_forever()
