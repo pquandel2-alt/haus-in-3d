@@ -9,6 +9,13 @@ const colors = {
   mat: '#726388', furn: '#69798e',
 };
 
+function shutterFraction(state) {
+  if (!state || ['unknown', 'unavailable'].includes(state.state)) return 0;
+  const position = state.attributes?.current_position;
+  if (Number.isFinite(position)) return 1 - Math.min(100, Math.max(0, position)) / 100;
+  return state.state === 'closed' ? 1 : 0;
+}
+
 export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => {}, floor = 'all' }) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -65,6 +72,30 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     mesh.position.y = mat ? .015 : -depth;
   }
 
+  function registerWindow(mesh, width, height, depth, angle = 0) {
+    // All shutters use window-local coordinates, including legacy windows
+    // whose underlying box was stretched along the world's Z axis.
+    const shutter = new THREE.Group();
+    shutter.rotation.y = angle;
+    const blind = new THREE.Mesh(new THREE.BoxGeometry(width, 1, .018),
+      new THREE.MeshStandardMaterial({ color: '#596675', roughness: .88 }));
+    blind.position.z = depth / 2 + .01;
+    shutter.add(blind);
+
+    const seamPositions = [];
+    const step = .105;
+    for (let y = height / 2 - step; y > -height / 2; y -= step) {
+      seamPositions.push(-width / 2, y, depth / 2 + .02, width / 2, y, depth / 2 + .02);
+    }
+    const seams = new THREE.BufferGeometry();
+    seams.setAttribute('position', new THREE.Float32BufferAttribute(seamPositions, 3));
+    const lines = new THREE.LineSegments(seams, new THREE.LineBasicMaterial({ color: '#364250' }));
+    shutter.add(lines);
+    shutter.visible = false;
+    mesh.add(shutter);
+    windows.push({ mesh, shutter, blind, seams, step, height });
+  }
+
   function uprightMesh(group, surface, door = false) {
     const alongU = surface.along === 'u';
     const dims = alongU ? [surface.width, surface.height, .075] : [.075, surface.height, surface.width];
@@ -72,7 +103,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     const [u, sill, v] = surface.origin;
     mesh.position.set(u + (alongU ? surface.width / 2 : 0), sill + surface.height / 2, v + (alongU ? 0 : surface.width / 2));
     if (!door) {
-      windows.push(mesh);
+      registerWindow(mesh, surface.width, surface.height, .075, alongU ? 0 : -Math.PI / 2);
       const bar = shape(new THREE.BoxGeometry(.045, surface.height, .08), '#85abc5', null, group, { edges: false });
       bar.position.copy(mesh.position);
       if (!alongU) bar.rotation.y = Math.PI / 2;
@@ -184,7 +215,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     const mesh = shape(geometry, color, obj.id, groups[obj.floor], { opacity: obj.kind === 'window' ? .68 : 1 });
     mesh.position.fromArray(obj.position);
     mesh.rotation.y = THREE.MathUtils.degToRad(obj.angle);
-    if (obj.kind === 'window') windows.push(mesh);
+    if (obj.kind === 'window') registerWindow(mesh, width, height, depth);
   }
 
   scene.updateMatrixWorld(true);
@@ -301,13 +332,21 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   return {
     setFloor, fit,
     setStates(states) {
-      for (const mesh of windows) {
+      for (const { mesh, shutter, blind, seams, step, height } of windows) {
         const linked = model.bindings[mesh.userData.binding]?.entities ?? [];
         const contact = linked.find(id => id.startsWith('binary_sensor.'));
-        const cover = linked.find(id => id.startsWith('cover.'));
+        const covers = linked.filter(id => id.startsWith('cover.'));
+        const cover = covers.find(id => ['shutter', 'blind', 'shade'].includes(states.get(id)?.attributes?.device_class)) ?? covers[0];
         const contactOpen = contact && states.get(contact)?.state === 'on';
-        const lowered = cover && states.get(cover)?.state === 'closed';
-        mesh.material.color.set(contactOpen ? '#6fe9d2' : lowered ? '#57768f' : '#81c5ef');
+        const lowered = shutterFraction(states.get(cover)) * height;
+        mesh.material.color.set(contactOpen ? '#6fe9d2' : '#81c5ef');
+        shutter.visible = lowered > .001;
+        if (shutter.visible) {
+          blind.scale.y = lowered;
+          blind.position.y = (height - lowered) / 2;
+          const count = Math.min(seams.attributes.position.count, 2 * Math.floor(lowered / step));
+          seams.setDrawRange(0, count);
+        }
       }
       render();
     },
