@@ -1,4 +1,6 @@
 import { showHouse } from './viewer.js';
+import { liveCards } from './live-cards.js';
+import { makeDeviceDesign } from './device-panels.js';
 
 const $ = (selector) => document.querySelector(selector);
 const status = $('#status');
@@ -10,6 +12,8 @@ const domain = (entity) => entity.split('.')[0];
 const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
 let states = new Map(), preview = false, stateSignature = '', saving = false;
+const designs = makeDeviceDesign(node, button, runAction);
+const cards = liveCards($('#live-layer'), node, (id) => { selected = id; renderSelection(); });
 
 function node(tag, text = '', className = '') {
   const element = document.createElement(tag);
@@ -46,6 +50,7 @@ async function save(next) {
   try {
     const saved = await api('model', 'PUT', { revision, model: next });
     ({ model, revision } = saved);
+    updateCards();
     return true;
   } catch (error) {
     announce(error.message);
@@ -61,10 +66,12 @@ function rebuildScene() {
   viewer?.dispose();
   viewer = null;
   welcome.hidden = Boolean(hasGeometry());
+  updateCards();
   if (!welcome.hidden) return;
   try {
     viewer = showHouse({ viewport: $('#viewport'), model, floor,
-      onSelect(id) { selected = id; renderSelection(); }, onPlace: placeObject });
+      onSelect(id) { selected = id; renderSelection(); }, onPlace: placeObject, onFrame: cards.project });
+    viewer.setStates(states);
   } catch (error) {
     announce('Die 3D-Ansicht konnte in diesem Browser nicht gestartet werden.');
     console.error(error);
@@ -72,6 +79,23 @@ function rebuildScene() {
 }
 
 const entityName = (id) => states.get(id)?.attributes.friendly_name ?? id;
+
+function cardValue(field) {
+  const state = states.get(field.entity);
+  if (!state || ['unavailable', 'unknown'].includes(state.state)) return '–';
+  if (field.attribute) {
+    const value = state.attributes[field.attribute];
+    if (!Number.isFinite(value)) return '–';
+    return `${numeric.format(field.attribute === 'brightness' ? Math.round(value * 100 / 255) : value)}${field.attribute.includes('temperature') ? ' °C' : ' %'}`;
+  }
+  if (field.label === 'Müll' && state.state.includes('|')) return state.state.split('|')[1].trim();
+  return translatedState(state);
+}
+
+function updateCards() {
+  cards.configure(model?.status_cards ?? []);
+  cards.paint(cardValue);
+}
 
 function translatedState(state) {
   if (!state) return 'Kein Live-Zustand';
@@ -81,7 +105,8 @@ function translatedState(state) {
     if (value === 'on') return 'Offen';
     if (value === 'off') return 'Geschlossen';
   }
-  const translated = { on: 'An', off: 'Aus', open: 'Offen', closed: 'Geschlossen', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' };
+  const translated = { on: 'An', off: 'Aus', open: 'Offen', closed: 'Geschlossen', opening: 'Öffnet', closing: 'Schließt',
+    HEATING: 'Heizen', STANDBY: 'Bereitschaft', DOMESTIC_HOT_WATER: 'Warmwasser', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' };
   if (Object.hasOwn(translated, value)) return translated[value];
   const degrees = state.attributes.current_temperature;
   if (state.entity_id.startsWith('climate.') && Number.isFinite(degrees)) return `${numeric.format(degrees)} °C`;
@@ -94,7 +119,7 @@ async function runAction(control, entity, action, value) {
   try {
     await api('command', 'POST', { object, entity, action, value });
     announce();
-    await refreshStates();
+    if (selected === object) await refreshStates(true);
   } catch (error) { announce(error.message); }
   finally { control.disabled = false; }
 }
@@ -106,32 +131,16 @@ function deviceControl(entity) {
   const row = node('div', '', 'entity');
   row.append(title);
   if (!state || ['unavailable', 'unknown'].includes(state.state)) return row;
+  if (domain(entity) === 'cover') { row.append(designs.cover(entity, state)); return row; }
+  if (domain(entity) === 'light') { row.append(designs.light(entity, state)); return row; }
   const actions = node('div', '', 'actions');
   const add = (label, action, value) => {
     const control = button(label, () => { void runAction(control, entity, action, value); });
     actions.append(control);
   };
   switch (domain(entity)) {
-    case 'light': case 'switch': case 'input_boolean': case 'fan':
+    case 'switch': case 'input_boolean': case 'fan':
       add('An', 'turn_on'); add('Aus', 'turn_off'); break;
-    case 'cover': {
-      const features = state.attributes.supported_features ?? 3;
-      if (features & 1) add('Öffnen', 'open_cover');
-      if (features & 2) add('Schließen', 'close_cover');
-      if (features & 8) add('Stopp', 'stop_cover');
-      if (features & 4) {
-        const label = node('label', 'Öffnung (%)');
-        const field = document.createElement('input');
-        field.type = 'number'; field.min = 0; field.max = 100; field.step = 1;
-        field.value = state.attributes.current_position ?? 0;
-        label.append(field);
-        const apply = button('Position setzen', () => {
-          if (field.value && field.reportValidity()) void runAction(apply, entity, 'set_cover_position', Number(field.value));
-        });
-        actions.append(label, apply);
-      }
-      break;
-    }
     case 'climate': case 'water_heater': {
       if (!Number.isFinite(state.attributes.temperature)) break;
       const label = node('label', 'Solltemperatur');
@@ -221,10 +230,18 @@ function renderSelection() {
   selection.append(nameLabel, fields, buttons);
   for (const entity of binding.entities) {
     const item = node('div', '', 'binding');
-    item.append(node('span', entityName(entity)), button('Entfernen', () => {
+    const custom = replacement.status_cards.find(card => card.id.startsWith('pin:') && card.anchor === id && card.fields[0]?.entity === entity);
+    const actions = node('div', '', 'actions');
+    actions.append(button(custom ? 'Anzeige entfernen' : 'Wert anzeigen', () => {
+      if (custom) replacement.status_cards = replacement.status_cards.filter(card => card.id !== custom.id);
+      else replacement.status_cards.push({ id: `pin:${crypto.randomUUID()}`, title: entityName(entity).slice(0, 90),
+        anchor: id, offset: [30, -85], style: 'room', fields: [{ entity, label: '', attribute: null }] });
+      void validateChanges();
+    }), button('Entfernen', () => {
       binding.entities = binding.entities.filter(item => item !== entity);
       void validateChanges();
     }));
+    item.append(node('span', entityName(entity)), actions);
     selection.append(item);
   }
   const label = node('label', 'Weitere Entität');
@@ -266,11 +283,13 @@ async function placeObject(location) {
   }
 }
 
-async function refreshStates() {
+async function refreshStates(force = false) {
   try {
     states = new Map((await api('entities')).map(state => [state.entity_id, state]));
+    cards.paint(cardValue);
+    viewer?.setStates(states);
     const signature = JSON.stringify(model.bindings[selected]?.entities.map(entity => states.get(entity)) ?? []);
-    if (!editing && signature !== stateSignature && !selection.contains(document.activeElement)) renderSelection();
+    if (!editing && (force || (signature !== stateSignature && !selection.contains(document.activeElement)))) renderSelection();
     stateSignature = signature;
   } catch (error) { announce(error.message); }
 }
@@ -284,6 +303,11 @@ async function init() {
     selected = null; viewer?.setFloor(floor); renderSelection();
   });
   $('#reset').addEventListener('click', () => viewer?.fit());
+  $('#show-values').addEventListener('click', (event) => {
+    const visible = event.target.getAttribute('aria-pressed') !== 'true';
+    event.target.setAttribute('aria-pressed', String(visible));
+    cards.show(visible);
+  });
   $('#edit').addEventListener('click', (event) => {
     editing = !editing; editor.hidden = !editing;
     event.target.setAttribute('aria-pressed', String(editing));
@@ -316,6 +340,7 @@ async function init() {
   });
   await refreshStates();
   setInterval(refreshStates, 8000);
+  setInterval(() => cards.paint(cardValue), 30000);
 }
 
 init().catch(error => announce(error.message));

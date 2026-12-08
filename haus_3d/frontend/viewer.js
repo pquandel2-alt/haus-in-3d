@@ -9,7 +9,7 @@ const colors = {
   mat: '#726388', furn: '#69798e',
 };
 
-export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' }) {
+export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => {}, floor = 'all' }) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(0x000000, 0);
@@ -33,6 +33,9 @@ export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' })
   const groups = {};
   const picks = [];
   const surfaces = [];
+  const walls = [];
+  const anchors = new Map();
+  const windows = [];
   let visibleFloor = floor;
   let placing = false;
   let pinned = null;
@@ -69,9 +72,46 @@ export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' })
     const [u, sill, v] = surface.origin;
     mesh.position.set(u + (alongU ? surface.width / 2 : 0), sill + surface.height / 2, v + (alongU ? 0 : surface.width / 2));
     if (!door) {
+      windows.push(mesh);
       const bar = shape(new THREE.BoxGeometry(.045, surface.height, .08), '#85abc5', null, group, { edges: false });
       bar.position.copy(mesh.position);
       if (!alongU) bar.rotation.y = Math.PI / 2;
+    }
+  }
+
+  function wallMesh(group, wall, openings) {
+    const alongU = wall.along === 'u';
+    const [u, v] = wall.origin;
+    const cuts = openings.map((obj) => {
+      const [x, y, z] = obj.position;
+      const [width, height] = obj.size;
+      const radians = THREE.MathUtils.degToRad(obj.angle);
+      const alignment = Math.abs(alongU ? Math.cos(radians) : Math.sin(radians));
+      const distance = Math.abs((alongU ? z - v : x - u));
+      if (obj.kind === 'light' || alignment < .97 || distance > .24) return null;
+      const center = alongU ? x - u : z - v;
+      const left = Math.max(0, center - width / 2), right = Math.min(wall.length, center + width / 2);
+      const bottom = Math.max(0, y - height / 2), top = Math.min(wall.height, y + height / 2);
+      return right - left > .02 && top - bottom > .02 ? { left, right, bottom, top } : null;
+    }).filter(Boolean);
+    const edges = [...new Set([0, ...cuts.flatMap(cut => [cut.left, cut.right]), wall.length])].sort((a, b) => a - b);
+    const normal = new THREE.Vector3(alongU ? 0 : wall.normal, 0, alongU ? wall.normal : 0);
+    const thickness = .16;
+    for (let index = 1; index < edges.length; index++) {
+      const left = edges[index - 1], right = edges[index];
+      const center = (left + right) / 2;
+      const holes = cuts.filter(cut => cut.left <= center && cut.right >= center).sort((a, b) => a.bottom - b.bottom);
+      let bottom = 0;
+      for (const hole of [...holes, { bottom: wall.height, top: wall.height }]) {
+        const height = hole.bottom - bottom;
+        if (height > .02 && right - left > .02) {
+          const dims = alongU ? [right - left, height, thickness] : [thickness, height, right - left];
+          const block = shape(new THREE.BoxGeometry(...dims), 'wall', null, group, { opacity: .36 });
+          block.position.set(u + (alongU ? center : 0), bottom + height / 2, v + (alongU ? 0 : center));
+          walls.push({ mesh: block, normal });
+        }
+        bottom = Math.max(bottom, hole.top);
+      }
     }
   }
 
@@ -82,6 +122,9 @@ export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' })
     groups[level] = group;
     scene.add(group);
     for (const surface of data.floors) floorMesh(group, surface);
+    const roomSurfaces = data.floors.filter(({ material }) => material === 'floor' || material === 'floor plain');
+    const points = roomSurfaces.flatMap(({ points }) => points);
+    const middle = new THREE.Box2().setFromPoints(points.map(([x, z]) => new THREE.Vector2(x, z))).getCenter(new THREE.Vector2());
     for (const box of data.boxes) {
       const [x, y, z] = box.origin;
       const [w, h, d] = box.size;
@@ -89,13 +132,21 @@ export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' })
       const mesh = shape(new THREE.BoxGeometry(w, h, d), box.material, box.binding, group,
         { opacity: box.material.startsWith('wall') ? .33 : 1 });
       mesh.position.set(x + w / 2, y + h / 2, z + d / 2);
+      if (box.material.startsWith('wall') && h >= 1.5 && Math.min(w, d) <= .29) {
+        const alongU = w > d;
+        const normal = new THREE.Vector3(alongU ? 0 : Math.sign(mesh.position.x - middle.x), 0,
+          alongU ? Math.sign(mesh.position.z - middle.y) : 0);
+        walls.push({ mesh, normal });
+      }
     }
+    for (const wall of data.walls ?? []) wallMesh(group, wall, (model.objects ?? []).filter(obj => obj.floor === level));
     for (const window of data.windows) uprightMesh(group, window);
     if (data.gable) {
       const path = new THREE.Shape(data.gable.map(([u, y]) => new THREE.Vector2(u, y)));
       const gable = shape(new THREE.ShapeGeometry(path), 'wall', null, group, { opacity: .31 });
       gable.material.side = THREE.DoubleSide;
       gable.position.z = -.028;
+      walls.push({ mesh: gable, normal: new THREE.Vector3(0, 0, -1) });
     }
     if (data.door) uprightMesh(group, data.door, true);
     if (data.tank) {
@@ -116,6 +167,15 @@ export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' })
     const mesh = shape(geometry, color, obj.id, groups[obj.floor], { opacity: obj.kind === 'window' ? .68 : 1 });
     mesh.position.fromArray(obj.position);
     mesh.rotation.y = THREE.MathUtils.degToRad(obj.angle);
+    if (obj.kind === 'window') windows.push(mesh);
+  }
+
+  scene.updateMatrixWorld(true);
+  for (const mesh of picks) {
+    const binding = mesh.userData.binding;
+    if (!anchors.has(binding)) anchors.set(binding, {
+      floor: mesh.parent.userData.floor, point: new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3()),
+    });
   }
 
   function fit() {
@@ -159,7 +219,24 @@ export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' })
   function highlight(mesh, fixed = false) {
     if (mesh) mesh.material.emissive.set(fixed ? '#246780' : '#183945');
   }
-  function render() { renderer.render(scene, camera); }
+  const cameraOffset = new THREE.Vector3(), wallCenter = new THREE.Vector3(), projected = new THREE.Vector3();
+  function render() {
+    for (const { mesh, normal } of walls) {
+      cameraOffset.copy(camera.position).sub(mesh.getWorldPosition(wallCenter)).normalize();
+      const near = THREE.MathUtils.clamp(cameraOffset.dot(normal), 0, 1);
+      mesh.material.opacity = THREE.MathUtils.lerp(.46, .14, near);
+      if (mesh.children[0]) mesh.children[0].material.opacity = THREE.MathUtils.lerp(.47, .28, near);
+    }
+    renderer.render(scene, camera);
+    onFrame((id) => {
+      const anchor = anchors.get(id);
+      if (!anchor || !groups[anchor.floor]?.visible) return null;
+      projected.copy(anchor.point).project(camera);
+      const w = viewport.clientWidth, h = viewport.clientHeight;
+      if (Math.abs(projected.x) > 1.06 || Math.abs(projected.y) > 1.06 || Math.abs(projected.z) > 1) return null;
+      return { x: (projected.x + 1) * w / 2, y: (1 - projected.y) * h / 2 };
+    });
+  }
   orbit.addEventListener('change', render);
   let start;
   renderer.domElement.addEventListener('pointerdown', (event) => { start = [event.clientX, event.clientY]; });
@@ -206,6 +283,17 @@ export function showHouse({ viewport, model, onSelect, onPlace, floor = 'all' })
   setFloor(floor);
   return {
     setFloor, fit,
+    setStates(states) {
+      for (const mesh of windows) {
+        const linked = model.bindings[mesh.userData.binding]?.entities ?? [];
+        const contact = linked.find(id => id.startsWith('binary_sensor.'));
+        const cover = linked.find(id => id.startsWith('cover.'));
+        const contactOpen = contact && states.get(contact)?.state === 'on';
+        const lowered = cover && states.get(cover)?.state === 'closed';
+        mesh.material.color.set(contactOpen ? '#6fe9d2' : lowered ? '#57768f' : '#81c5ef');
+      }
+      render();
+    },
     place(value) {
       placing = value;
       renderer.domElement.style.cursor = value ? 'crosshair' : '';

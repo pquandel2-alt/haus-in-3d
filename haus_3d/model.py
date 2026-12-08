@@ -9,7 +9,8 @@ ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+\Z")
 OBJECT_ID = re.compile(r"[a-zA-Z0-9_:-]{1,100}\Z")
 COLOR = re.compile(r"(?:#[0-9a-fA-F]{6}|[a-z -]{1,40})\Z")
 EMPTY_MODEL = {"levels": {"eg": {"floors": [], "boxes": [], "windows": []},
-                           "dg": {"floors": [], "boxes": [], "windows": []}}, "bindings": {}, "objects": []}
+                           "dg": {"floors": [], "boxes": [], "windows": []}}, "bindings": {}, "objects": [], "status_cards": []}
+CARD_ATTRIBUTES = {"temperature", "current_temperature", "current_position", "brightness"}
 
 
 def require(condition, message="Ungültiges Hausmodell."):
@@ -42,10 +43,12 @@ def canonical_model(data):
     require(isinstance(data, dict))
     levels = data.get("levels")
     require(isinstance(levels, dict) and set(levels) == {"eg", "dg"})
-    result = {"levels": {}, "bindings": {}, "objects": []}
+    result = {"levels": {}, "bindings": {}, "objects": [], "status_cards": []}
     for floor, level in levels.items():
         require(isinstance(level, dict))
-        target = result["levels"][floor] = {"floors": [], "boxes": [], "windows": []}
+        target = result["levels"][floor] = {"floors": [], "boxes": [], "windows": [], "walls": []}
+        for wall in bounded_list(level.get("walls", []), 80):
+            target["walls"].append(canonical_wall(wall))
         for surface in bounded_list(level.get("floors"), 300):
             require(isinstance(surface, dict))
             points = bounded_list(surface.get("points"), 80)
@@ -90,7 +93,63 @@ def canonical_model(data):
         require(coordinates(obj.get("size"), 2, .08, 12))
         seen.add(obj["id"])
         result["objects"].append({k: obj[k] for k in ("id", "floor", "kind", "position", "angle", "size")})
+    seen_cards = set()
+    for card in bounded_list(data.get("status_cards", []), 50):
+        cleaned = canonical_card(card)
+        require(cleaned["id"] not in seen_cards)
+        seen_cards.add(cleaned["id"])
+        result["status_cards"].append(cleaned)
     return result
+
+
+def canonical_wall(wall):
+    require(isinstance(wall, dict) and string_matches(OBJECT_ID, wall.get("id")))
+    require(coordinates(wall.get("origin"), 2) and wall.get("along") in ("u", "v"))
+    require(number(wall.get("length"), .1, 60) and number(wall.get("height"), .1, 12))
+    require(wall.get("normal") in (-1, 1))
+    return {k: wall[k] for k in ("id", "origin", "along", "length", "height", "normal")}
+
+
+def canonical_card(card):
+    require(isinstance(card, dict) and string_matches(OBJECT_ID, card.get("id")))
+    require(isinstance(card.get("title"), str) and len(card["title"]) <= 90 and id_or_empty(card.get("anchor")))
+    require(coordinates(card.get("offset"), 2, -300, 300) and card.get("style") in ("strip", "room", "summary"))
+    fields = []
+    for field in bounded_list(card.get("fields"), 10):
+        require(isinstance(field, dict) and string_matches(ENTITY_ID, field.get("entity")))
+        require(isinstance(field.get("label"), str) and len(field["label"]) <= 60)
+        attribute = field.get("attribute")
+        require(attribute is None or (isinstance(attribute, str) and attribute in CARD_ATTRIBUTES))
+        fields.append({"entity": field["entity"], "label": field["label"], "attribute": attribute})
+    return {"id": card["id"], "title": card["title"], "anchor": card.get("anchor"), "offset": card["offset"],
+            "style": card["style"], "fields": fields}
+
+
+def merge_model_patch(model, patch):
+    """Apply an additive administrator import without replacing user-edited objects."""
+    require(isinstance(patch, dict))
+    additions = canonical_model({**EMPTY_MODEL, **patch})
+    current = canonical_model(model)
+    for floor, level in additions["levels"].items():
+        walls = current["levels"][floor]["walls"]
+        existing = {wall["id"] for wall in walls}
+        walls.extend(wall for wall in level["walls"] if wall["id"] not in existing)
+    existing_objects = {obj["id"] for obj in current["objects"]}
+    assigned_entities = {entity for binding in current["bindings"].values() for entity in binding["entities"]}
+    blocked = {
+        obj["id"] for obj in additions["objects"]
+        if obj["id"] in existing_objects or (
+            obj["id"] not in current["bindings"]
+            and bool(assigned_entities.intersection(additions["bindings"].get(obj["id"], {}).get("entities", [])))
+        )
+    }
+    current["objects"].extend(obj for obj in additions["objects"] if obj["id"] not in blocked)
+    for key, binding in additions["bindings"].items():
+        if key not in blocked:
+            current["bindings"].setdefault(key, binding)
+    existing_cards = {card["id"] for card in current["status_cards"]}
+    current["status_cards"].extend(card for card in additions["status_cards"] if card["id"] not in existing_cards)
+    return canonical_model(current)
 
 
 def upright(value):

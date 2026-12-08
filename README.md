@@ -8,6 +8,8 @@ In Home Assistant unter **Einstellungen → Apps → App-Store → Repositories*
 
 Über **Modell importieren** eine `*.model.json` laden. Unter **Bearbeiten** kannst du Entitäten an ein Objekt hängen, eine neue Leuchte, Tür oder ein neues Fenster auf einer Fläche platzieren und anschließend Position, Höhe, Breite und Drehung anpassen. Unter **Modell exportieren** kannst du die Szene gemeinsam mit ihren Zuordnungen sichern.
 
+Beim Drehen passen sich die Außenwände an den Blickwinkel an. Verknüpfte Fenster und Türen sind direkt im Modell auswählbar. **Live-Anzeigen** blendet die Temperatur- und Gerätekarten ein. Über **Bearbeiten → Wert anzeigen** kannst du eine zugeordnete Entität zusätzlich im Modell anzeigen. Im Rollladen-Bedienfeld lässt sich die Zielöffnung auswählen, sofern das Gerät Positionsfahrten unterstützt.
+
 Das Modell und die Entitätszuordnungen werden in der lokalen App-Datenbankdatei unter `/data` gespeichert. Der Home-Assistant-Token bleibt auf dem Server. Der Quellcode enthält keine realen Hausmodelle.
 
 ## Entwicklung

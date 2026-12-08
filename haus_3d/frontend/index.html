@@ -6,10 +6,11 @@
     <div><h1>Haus in 3D</h1><p>Ziehen zum Drehen, scrollen zum Zoomen. Tippe auf ein Objekt.</p></div>
     <nav aria-label="Ansicht">
       <button data-floor="all" aria-pressed="true">Beide Etagen</button><button data-floor="eg">EG</button><button data-floor="dg">DG</button>
-      <button id="reset">Ansicht zurücksetzen</button><button id="edit" aria-pressed="false">Bearbeiten</button>
+      <button id="reset">Ansicht zurücksetzen</button><button id="show-values" aria-pressed="true">Live-Anzeigen</button><button id="edit" aria-pressed="false">Bearbeiten</button>
     </nav>
   </header>
   <div id="viewport" aria-label="Drehbares Hausmodell">
+    <div id="live-layer" aria-label="Live-Werte am Haus"></div>
     <p id="status" role="status">Modell wird geladen …</p>
     <section id="welcome" hidden><h2>Hausmodell laden</h2><p>Importiere eine Hausmodell-Datei, um die drehbare Ansicht zu öffnen.</p><button id="welcome-import">Modell importieren</button></section>
     <aside id="editor" aria-label="Modelleditor" hidden>

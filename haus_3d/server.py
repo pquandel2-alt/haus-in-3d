@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
-from model import Conflict, ENTITY_ID, ModelStore, number, require, string_matches
+from model import Conflict, ENTITY_ID, ModelStore, canonical_model, merge_model_patch, number, require, string_matches
 
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
 DEMO = os.environ.get("HAUS_3D_LOCAL_PREVIEW") == "1"
@@ -32,7 +32,7 @@ SERVICES = {
     "select": {"select_option"}, "input_select": {"select_option"},
 }
 ATTRIBUTES = {"friendly_name", "device_class", "unit_of_measurement", "current_position", "temperature",
-              "current_temperature", "min_temp", "max_temp", "target_temp_step", "brightness", "supported_features", "options"}
+              "current_temperature", "min_temp", "max_temp", "target_temp_step", "brightness", "supported_features", "options", "supported_color_modes"}
 
 
 def ha_request(path, body=None):
@@ -87,6 +87,10 @@ def command(payload, model):
         require(isinstance(value, str) and value in state.get("attributes", {}).get("options", []),
                 "Diese Einstellung ist für das Gerät nicht verfügbar.")
         data["option"] = value
+    elif domain == "light" and action == "turn_on" and payload.get("value") is not None:
+        value = payload["value"]
+        require(type(value) is int and 1 <= value <= 100, "Die Helligkeit muss zwischen 1 und 100 liegen.")
+        data["brightness_pct"] = value
     ha_request(f"services/{domain}/{action}", data)
 
 
@@ -167,12 +171,22 @@ if __name__ == "__main__":
     if not DEMO and not TOKEN:
         raise SystemExit("SUPERVISOR_TOKEN fehlt.")
     options = DATA / "options.json"
-    if options.is_file() and STORE.read()["revision"] == 0:
+    if options.is_file():
         try:
-            initial = json.loads(options.read_text()).get("initial_model")
-            if initial:
+            settings = json.loads(options.read_text())
+            current = STORE.read()
+            initial = settings.get("initial_model")
+            if initial and current["revision"] == 0:
                 saved = STORE.write(0, json.loads(initial))
                 print(f"Hausmodell importiert. Revision {saved['revision']}.", flush=True)
+                current = saved
+            update = settings.get("model_patch")
+            if update and current["revision"]:
+                merged = merge_model_patch(current["model"], json.loads(update))
+                if merged != canonical_model(current["model"]):
+                    saved = STORE.write(current["revision"], merged)
+                    walls = sum(len(level["walls"]) for level in merged["levels"].values())
+                    print(f"Hausmodell ergänzt. Revision {saved['revision']}: {walls} Außenwände, {len(merged['objects'])} ergänzte Objekte und {len(merged['status_cards'])} Live-Anzeigen.", flush=True)
         except (Conflict, ValueError, OSError):
-            logging.error("Das Startmodell konnte nicht importiert werden. Es kann über die Oberfläche geladen werden.")
+            logging.error("Hausmodell konnte nicht automatisch geladen oder ergänzt werden.")
     ThreadingHTTPServer(("127.0.0.1" if DEMO else "0.0.0.0", PORT), Handler).serve_forever()

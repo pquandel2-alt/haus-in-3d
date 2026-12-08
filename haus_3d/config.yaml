@@ -1,5 +1,5 @@
 name: Haus in 3D
-version: '0.1.0'
+version: '0.2.0'
 slug: haus_3d
 description: Drehbare Ansicht eines Hauses mit Home-Assistant-Geräten an den einzelnen Objekten
 url: https://github.com/pquandel2-alt/haus-in-3d
@@ -17,5 +17,7 @@ panel_admin: true
 homeassistant_api: true
 options:
   initial_model: ''
+  model_patch: ''
 schema:
   initial_model: str?
+  model_patch: str?

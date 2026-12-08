@@ -8,17 +8,46 @@ button,input,select{min-height:39px;padding:6px 11px;border:1px solid #354969;bo
 button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
 button[aria-pressed=true],button:hover:not(:disabled){border-color:#478da6;background:#173648;color:#a5f4ff}
 button:focus-visible,canvas:focus-visible,input:focus-visible{outline:2px solid #67e8f9;outline-offset:3px}
-#viewport{position:relative;min-height:420px;height:calc(100dvh - 118px);overflow:hidden;border:1px solid #2b3a51;border-radius:17px;
-background:radial-gradient(ellipse at 68% 32%,#182741,transparent 58%),radial-gradient(ellipse at 20% 76%,#11272c,transparent 64%),#0a111d}
+#viewport{position:relative;min-height:420px;height:calc(100dvh - 118px);overflow:hidden;border:1px solid #243955;border-radius:17px;
+background:radial-gradient(ellipse at 83% 24%,#181d35,transparent 58%),radial-gradient(ellipse at 12% 72%,#0b292c,transparent 64%),#071019}
 canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
 #status,#editor,#selection,#welcome{position:absolute;background:#111b2bf3;border:1px solid #405776;border-radius:10px;padding:12px 14px}
+#editor,#selection,#welcome{z-index:2}
 #status{left:10px;bottom:10px;max-width:calc(100% - 20px);z-index:3;pointer-events:none}
 #welcome{top:50%;left:50%;transform:translate(-50%,-50%);width:min(340px,90%);display:grid;gap:12px}
 #editor{top:10px;left:10px;display:flex;gap:6px;max-width:calc(100% - 20px);flex-wrap:wrap;align-items:end}
 label{display:grid;gap:4px;font-size:.8rem;color:#c1d5e8}
-#selection{right:10px;bottom:10px;display:grid;gap:10px;width:min(410px,calc(100% - 20px));max-height:58%;overflow:auto}
+#selection{right:13px;bottom:13px;display:grid;gap:12px;width:min(435px,calc(100% - 26px));max-height:78%;overflow:auto;
+  background:linear-gradient(145deg,#17263bfa,#0e1728fa);box-shadow:0 12px 44px #0009;border-color:#41617f;backdrop-filter:blur(14px)}
 .selection-head{display:flex;justify-content:space-between;gap:10px;align-items:center}.entity{padding:9px 0;border-top:1px solid #30415b;display:grid;gap:6px}
 .entity-title{display:flex;justify-content:space-between;gap:9px}.state{color:#8fcbdf}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.fields input{width:100%;min-width:0}
 .binding{display:flex;gap:7px;align-items:center;justify-content:space-between;overflow-wrap:anywhere;font-size:.82rem}
 #entity-choice{width:100%}.placement-note{color:#a7e9f4}
+#live-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.live-card{position:absolute;z-index:1;display:grid;gap:3px;min-height:0;padding:7px 10px;text-align:left;border:1px solid #2e4560;
+  border-radius:9px;background:linear-gradient(145deg,#192940f0,#0e1b2eee);color:#e8f4ff;box-shadow:0 3px 13px #0005;font-size:.75rem}
+.live-card:not(.strip){transform:translate(-50%,-50%);min-width:85px;max-width:180px}
+button.live-card{pointer-events:auto}.live-card.room{text-align:center}.live-card.summary{min-width:130px}
+.live-card.strip{top:12px;left:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;max-width:calc(100% - 24px)}
+.live-card.strip .live-reading{padding-left:8px;border-left:1px solid #3c5269}
+.live-clock{font-size:1.13rem;line-height:1}.live-date,.live-title,.live-label{color:#9db6cf}.live-title{font-size:.72rem}
+.live-primary{font-size:1.38rem;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.live-reading{display:flex;gap:5px;align-items:baseline;justify-content:space-between;font-size:.68rem;line-height:1.25}
+.live-reading strong{white-space:nowrap}.live-guide{position:absolute;height:0;border-top:1px dashed #6d8eab90;transform-origin:left center}
+.cover-panel,.light-panel{display:grid;gap:9px}.shutter-hero{display:flex;align-items:center;gap:17px;padding:12px;border:1px solid #3a526e;border-radius:12px;
+  background:radial-gradient(ellipse at 26% 79%,#27708445,transparent 74%),linear-gradient(140deg,#172941,#101c2f)}
+.shutter-art{--cover-opening:100%;position:relative;overflow:hidden;width:clamp(72px,22%,115px);height:85px;flex-shrink:0;border:4px solid #6889a6;
+  border-radius:7px;background:#1a3e57;box-shadow:0 3px 10px #050a16aa,inset 0 0 9px #1119}
+.shutter-window{position:absolute;inset:0;background:linear-gradient(to bottom,#4b8297 0%,#8abfca 64%,#447581 65%,#203d56 100%);}
+.shutter-window:after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent 47%,#587d92 47% 54%,transparent 54%)}
+.shutter-slats{position:absolute;inset:0 0 auto;height:calc(100% - var(--cover-opening));border-bottom:2px solid #aebdd0;
+  background:repeating-linear-gradient(#7890a8 0 2px,#596f87 2px 6px,#364b64 6px 7px);box-shadow:0 3px 7px #0007;transition:height .25s ease}
+.shutter-readout{display:grid;gap:3px;color:#a6c1d9;font-size:.77rem}.shutter-readout strong{font-size:2rem;color:#effbff;line-height:1;font-variant-numeric:tabular-nums}
+.cover-controls,.target-actions,.presets{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.cover-controls .action-panel{flex:1;min-width:72px;background:#1b2d42}
+.range-panel{display:grid;gap:6px;padding:9px 10px;border:1px solid #344d68;background:#101c2f;border-radius:9px}
+.range-header{display:flex;justify-content:space-between;align-items:center;color:#a9c5e0;font-size:.8rem}.range-header strong{color:#a9eff6;font-variant-numeric:tabular-nums}
+.range-panel input[type=range]{width:100%;border:0;min-height:20px;padding:0;accent-color:#66d7ea;cursor:pointer;background:transparent}
+.target-actions{justify-content:space-between}.presets button{min-height:30px;font-size:.72rem;padding:3px 6px}.primary-action{background:#1b4255;border-color:#5094a6;color:#d9f9ff}
+@media(prefers-reduced-motion:reduce){.shutter-slats{transition:none}}
+@media(max-width:680px){.live-card:not(.strip){padding:4px 5px;min-width:62px;max-width:128px}.live-primary{font-size:1.01rem}.live-title{font-size:.59rem}.live-reading{font-size:.59rem}.live-card.strip{top:7px;left:7px;padding:5px 7px}.live-date{display:none}}
 @media(max-width:620px){header{align-items:flex-start}#viewport{min-height:430px;height:calc(100dvh - 151px)}nav button{padding:5px 8px;min-height:36px}}
