@@ -27,6 +27,7 @@ function roomDevice(id) {
     .includes(state?.attributes?.device_class);
 }
 let splitDraft = null;
+let wallMode = false, pickedWall = null;
 const localId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   byte => byte.toString(16).padStart(2, '0')).join('');
 const splitNames = ['Esszimmer', 'Küche', 'Wohnzimmer'];
@@ -91,7 +92,8 @@ function rebuildScene() {
   if (!welcome.hidden) return;
   try {
     viewer = showHouse({ viewport: $('#viewport'), model, floor,
-      onSelect: selectObject, onPlace: placeObject, onFrame: cards.project });
+      onSelect: selectObject, onPlace: placeObject, onWallSelect(value) { pickedWall = value; renderSelection(); }, onFrame: cards.project });
+    viewer.editWalls(wallMode);
     viewer.setStates(states, roomInfo);
   } catch (error) {
     announce('Die 3D-Ansicht konnte in diesem Browser nicht gestartet werden.');
@@ -381,7 +383,53 @@ function roomDeviceGroup(label, entities) {
   return section;
 }
 
+function renderWallEditor({ level, index }) {
+  const box = model.levels[level].boxes[index];
+  if (!box || !box.material.startsWith('wall')) { selection.hidden = true; return; }
+  selection.hidden = false;
+  selection.classList.remove('room-selection');
+  const head = node('div', '', 'selection-head');
+  head.append(node('h2', 'Wand bearbeiten'), button('Schließen', () => { pickedWall = null; renderSelection(); }));
+  const grid = node('div', '', 'fields');
+  const labels = ['Position X', 'Position Y', 'Position Z', 'Breite X', 'Höhe', 'Tiefe Z'];
+  const inputs = labels.map((label, i) => {
+    const field = document.createElement('input');
+    const wrapper = node('label', label);
+    field.type = 'number';
+    field.step = 'any';
+    field.required = true;
+    field.min = i < 3 ? '-200' : '0.005';
+    field.max = i < 3 ? '200' : '60';
+    field.value = i < 3 ? box.origin[i] : box.size[i - 3];
+    wrapper.append(field);
+    grid.append(wrapper);
+    return field;
+  });
+  const saveButton = button('Wand speichern', async () => {
+    if (inputs.some(field => !field.reportValidity())) return;
+    const updated = structuredClone(model);
+    const target = updated.levels[level].boxes[index];
+    target.origin = inputs.slice(0, 3).map(field => field.valueAsNumber);
+    target.size = inputs.slice(3).map(field => field.valueAsNumber);
+    if (await save(updated)) {
+      setWallMode(false);
+      rebuildScene();
+      renderSelection();
+      announce('Wand im Modell gespeichert.');
+    }
+  });
+  selection.replaceChildren(head, grid, saveButton);
+}
+
+function setWallMode(value) {
+  wallMode = value;
+  pickedWall = null;
+  $('#wall-edit').setAttribute('aria-pressed', String(value));
+  viewer?.editWalls(value);
+}
+
 function renderSelection() {
+  if (editing && wallMode && pickedWall) { renderWallEditor(pickedWall); return; }
   coverViews.clear();
   coverBadges.clear();
   let binding = model.bindings[selected];
@@ -565,6 +613,7 @@ async function init() {
   rebuildScene(); void refreshRooms(); announce(preview ? 'Lokale Vorschau · Gerätebefehle deaktiviert' : '');
   for (const tab of document.querySelectorAll('[data-floor]')) tab.addEventListener('click', () => {
     cancelSplit();
+    setWallMode(false);
     floor = tab.dataset.floor;
     for (const control of document.querySelectorAll('[data-floor]')) control.setAttribute('aria-pressed', String(control === tab));
     viewer?.setFloor(floor); selectObject(null);
@@ -577,6 +626,7 @@ async function init() {
   });
   $('#edit').addEventListener('click', (event) => {
     cancelSplit();
+    setWallMode(false);
     editing = !editing; editor.hidden = !editing;
     event.target.setAttribute('aria-pressed', String(editing));
     if (!editing && drawing) { drawing = false; viewer?.place(false); announce(); }
@@ -584,9 +634,20 @@ async function init() {
     viewer?.setStates(states, roomInfo);
     selectObject(selected);
   });
+  $('#wall-edit').addEventListener('click', () => {
+    if (!viewer) return;
+    cancelSplit();
+    drawing = false;
+    viewer.place(false);
+    $('#place').textContent = 'Im Modell platzieren';
+    setWallMode(!wallMode);
+    selectObject(null);
+    announce(wallMode ? 'Tippe auf ein Wandstück.' : '');
+  });
   $('#place').addEventListener('click', (event) => {
     if (!viewer) { announce('Importiere zuerst ein Modell.'); return; }
     cancelSplit();
+    setWallMode(false);
     drawing = !drawing; viewer.place(drawing);
     event.target.textContent = drawing ? 'Platzieren abbrechen' : 'Im Modell platzieren';
     announce(drawing ? 'Tippe im Modell auf die gewünschte Stelle.' : '');

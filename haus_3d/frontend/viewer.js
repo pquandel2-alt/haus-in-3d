@@ -29,7 +29,7 @@ function lampLevel(state) {
   return Number.isFinite(brightness) ? Math.min(1, Math.max(.18, brightness / 255)) : 1;
 }
 
-export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => {}, floor = 'all' }) {
+export function showHouse({ viewport, model, onSelect, onPlace, onWallSelect = () => {}, onFrame = () => {}, floor = 'all' }) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setClearColor(0x000000, 0);
@@ -54,6 +54,8 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   const picks = [];
   const surfaces = [];
   const walls = [];
+  const wallBoxes = [];
+  let editingWalls = false;
   const anchors = new Map();
   const windows = [];
   let shutterFrame = 0;
@@ -237,13 +239,17 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     const roomSurfaces = data.floors.filter(({ material }) => material === 'floor' || material === 'floor plain');
     const points = roomSurfaces.flatMap(({ points }) => points);
     const middle = new THREE.Box2().setFromPoints(points.map(([x, z]) => new THREE.Vector2(x, z))).getCenter(new THREE.Vector2());
-    for (const box of data.boxes) {
+    for (const [index, box] of data.boxes.entries()) {
       const [x, y, z] = box.origin;
       const [w, h, d] = box.size;
       if (Math.min(w, h, d) < .005) continue;
       const mesh = shape(new THREE.BoxGeometry(w, h, d), box.material, box.binding, group,
         { opacity: box.material.startsWith('wall') ? .33 : 1 });
       mesh.position.set(x + w / 2, y + h / 2, z + d / 2);
+      if (box.material.startsWith('wall')) {
+        mesh.userData.wallBox = { level, index };
+        wallBoxes.push(mesh);
+      }
       if (box.material.startsWith('wall') && h >= 1.5 && Math.min(w, d) <= .29) {
         const alongU = w > d;
         const normal = new THREE.Vector3(alongU ? 0 : Math.sign(mesh.position.x - middle.x), 0,
@@ -387,7 +393,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     if (event.buttons) return;
     if (hovered && hovered !== pinned) highlight(hovered, false, false);
     if (placing) return;
-    hovered = pick(event)?.object ?? null;
+    hovered = pick(event, editingWalls ? wallBoxes : picks)?.object ?? null;
     if (hovered !== pinned) highlight(hovered);
     renderer.domElement.style.cursor = hovered ? 'pointer' : '';
     render();
@@ -409,9 +415,10 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
       return;
     }
     if (pinned) highlight(pinned, false, false);
-    pinned = pick(event)?.object ?? null;
+    pinned = pick(event, editingWalls ? wallBoxes : picks)?.object ?? null;
     highlight(pinned, true);
-    onSelect(pinned?.userData.binding ?? null);
+    if (editingWalls) onWallSelect(pinned?.userData.wallBox ?? null);
+    else onSelect(pinned?.userData.binding ?? null);
     render();
   });
   function setFloor(floor) {
@@ -426,6 +433,13 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   setFloor(floor);
   return {
     setFloor, fit,
+    editWalls(value) {
+      editingWalls = value;
+      if (pinned) highlight(pinned, false, false);
+      if (hovered) highlight(hovered, false, false);
+      pinned = hovered = null;
+      render();
+    },
     setStates(states, roomInfo = new Map()) {
       for (const mesh of roomFloors) {
         const linked = roomInfo.get(mesh.userData.binding)?.entities ?? [];
