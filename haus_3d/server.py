@@ -91,7 +91,9 @@ def room_devices_map(model):
         mapped = {entity for area in matches for entity in area["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS}
         lights = {entity for entity in mapped | set(local) if entity.startswith("light.")}
         groups = {g["entity"] for g in registry["groups"] if g["members"] and set(g["members"]) <= lights}
-        result[binding_id] = {"matched": bool(matches), "label": label,
+        shared_lights = sorted(g["entity"] for g in registry["groups"]
+                               if g["entity"] not in groups and lights.intersection(g["members"]))
+        result[binding_id] = {"matched": bool(matches), "label": label, "shared_lights": shared_lights,
                               "entities": list(dict.fromkeys(local + sorted(mapped | groups)))}
     return result
 

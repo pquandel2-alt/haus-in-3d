@@ -54,7 +54,10 @@ def canonical_model(data):
             points = bounded_list(surface.get("points"), 80)
             require(len(points) >= 3 and all(coordinates(point, 2) for point in points))
             require(string_matches(COLOR, surface.get("material")) and id_or_empty(surface.get("binding")))
-            target["floors"].append({k: surface.get(k) for k in ("points", "material", "binding")})
+            cleaned = {k: surface.get(k) for k in ("points", "material", "binding")}
+            if surface.get("seamless") is True:
+                cleaned["seamless"] = True
+            target["floors"].append(cleaned)
         for box in bounded_list(level.get("boxes"), 650):
             require(isinstance(box, dict) and coordinates(box.get("origin"), 3) and coordinates(box.get("size"), 3, 0, 60))
             require(string_matches(COLOR, box.get("material")) and id_or_empty(box.get("binding")))

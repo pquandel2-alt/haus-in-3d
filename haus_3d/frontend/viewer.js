@@ -53,6 +53,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   const roomFloors = [];
   let visibleFloor = floor;
   let placing = false;
+  let placementFloorBinding = null;
   let pinned = null;
   let hovered = null;
 
@@ -76,7 +77,8 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     const depth = mat ? .07 : .14;
     const geom = new THREE.ExtrudeGeometry(path, { depth, bevelEnabled: false });
     geom.rotateX(-Math.PI / 2);
-    const mesh = shape(geom, surface.material, surface.binding, group);
+    const mesh = shape(geom, surface.material, surface.binding, group, { edges: !surface.seamless });
+    mesh.userData.floorSurface = true;
     mesh.position.y = mat ? .015 : -depth;
     if (surface.binding && ['floor', 'floor plain'].includes(surface.material)) roomFloors.push(mesh);
   }
@@ -316,12 +318,10 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
       if (mesh.children[0]) mesh.children[0].material.opacity = THREE.MathUtils.lerp(.47, .28, near);
     }
     renderer.render(scene, camera);
-    onFrame((id, lift = 0) => {
+    onFrame((id) => {
       const anchor = anchors.get(id);
       if (!anchor || !groups[anchor.floor]?.visible) return null;
-      projected.copy(anchor.point);
-      projected.y += lift;
-      projected.project(camera);
+      projected.copy(anchor.point).project(camera);
       const w = viewport.clientWidth, h = viewport.clientHeight;
       if (Math.abs(projected.x) > 1.06 || Math.abs(projected.y) > 1.06 || Math.abs(projected.z) > 1) return null;
       return { x: (projected.x + 1) * w / 2, y: (1 - projected.y) * h / 2 };
@@ -347,7 +347,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   renderer.domElement.addEventListener('pointerup', (event) => {
     if (!start || Math.hypot(event.clientX - start[0], event.clientY - start[1]) > 5) return;
     if (placing) {
-      const hit = pick(event, surfaces);
+      const hit = pick(event, placementFloorBinding ? roomFloors.filter(mesh => mesh.userData.binding === placementFloorBinding) : surfaces);
       if (!hit) return;
       const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
       const position = hit.object.parent.worldToLocal(hit.point.clone().addScaledVector(normal, .08));
@@ -406,8 +406,9 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
       }
       render();
     },
-    place(value) {
+    place(value, floorBinding = null) {
       placing = value;
+      placementFloorBinding = value ? floorBinding : null;
       renderer.domElement.style.cursor = value ? 'crosshair' : '';
     },
     dispose() {

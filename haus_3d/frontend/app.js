@@ -12,10 +12,11 @@ const domain = (entity) => entity.split('.')[0];
 const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
 let roomSelection = null;
+let splitDraft = null;
+const splitNames = ['Esszimmer', 'Küche', 'Wohnzimmer'];
 let roomInfo = new Map();
 let states = new Map(), preview = false, stateSignature = '', saving = false;
 const designs = makeDeviceDesign(node, button, runAction);
-const roomPins = new Map();
 const cards = liveCards($('#live-layer'), node, (id) => { selected = id; renderSelection(); });
 
 function node(tag, text = '', className = '') {
@@ -66,57 +67,15 @@ function hasGeometry() {
   return model.objects.length || Object.values(model.levels).some(level => level.floors.length || level.boxes.length || level.windows.length);
 }
 
-function buildRoomPins() {
-  roomPins.clear();
-  const layer = $('#room-layer');
-  layer.replaceChildren();
-  for (const level of Object.values(model.levels)) {
-    for (const surface of level.floors) {
-      const id = surface.binding;
-      if (!id || !model.bindings[id] || !['floor', 'floor plain'].includes(surface.material) || roomPins.has(id)) continue;
-      const pin = button('⌂', () => selectObject(id));
-      pin.className = 'room-pin';
-      pin.hidden = true;
-      roomPins.set(id, pin);
-      layer.append(pin);
-    }
-  }
-  updateRoomPins();
-}
-
-function updateRoomPins() {
-  for (const [id, pin] of roomPins) {
-    const room = roomInfo.get(id);
-    const label = room?.label || model.bindings[id].name;
-    pin.setAttribute('aria-label', `Raum öffnen: ${label}`);
-    pin.setAttribute('aria-pressed', String(selected === id));
-    pin.title = label;
-    const entities = room?.entities ?? model.bindings[id].entities;
-    pin.dataset.lit = String(entities.some(entity => entity.startsWith('light.') && states.get(entity)?.state === 'on'));
-  }
-}
-
-function projectRoomPins(project) {
-  for (const [id, pin] of roomPins) {
-    const point = !editing && project(id, .42);
-    pin.hidden = !point;
-    if (point) {
-      pin.style.left = `${point.x}px`;
-      pin.style.top = `${point.y}px`;
-    }
-  }
-}
-
 function rebuildScene() {
   viewer?.dispose();
   viewer = null;
   welcome.hidden = Boolean(hasGeometry());
   updateCards();
-  buildRoomPins();
   if (!welcome.hidden) return;
   try {
     viewer = showHouse({ viewport: $('#viewport'), model, floor,
-      onSelect: selectObject, onPlace: placeObject, onFrame(project) { cards.project(project); projectRoomPins(project); } });
+      onSelect: selectObject, onPlace: placeObject, onFrame: cards.project });
     viewer.setStates(states, roomInfo);
   } catch (error) {
     announce('Die 3D-Ansicht konnte in diesem Browser nicht gestartet werden.');
@@ -235,7 +194,6 @@ function selectionEntities() {
 
 function selectObject(id) {
   selected = id;
-  updateRoomPins();
   roomSelection = isRoom(id) && !editing ? { id, pending: true } : null;
   renderSelection();
   if (!roomSelection) return;
@@ -251,6 +209,73 @@ function selectObject(id) {
   });
 }
 
+function clipNearer(polygon, first, second) {
+  const x = second[0] - first[0], z = second[1] - first[1];
+  const half = (x * (second[0] + first[0]) + z * (second[1] + first[1])) / 2;
+  const side = point => x * point[0] + z * point[1] - half;
+  return polygon.flatMap((point, index) => {
+    const next = polygon[(index + 1) % polygon.length];
+    const d = side(point), e = side(next);
+    const result = d <= 0 ? [point] : [];
+    if ((d < 0 && e > 0) || (d > 0 && e < 0)) {
+      const t = d / (d - e);
+      result.push(point.map((value, axis) => value + t * (next[axis] - value)));
+    }
+    return result;
+  });
+}
+
+function cancelSplit() {
+  if (!splitDraft) return;
+  splitDraft = null;
+  viewer?.place(false);
+  announce();
+}
+
+async function placeSplitPoint(location) {
+  const draft = splitDraft;
+  if (draft.floor && draft.floor !== location.floor) return;
+  draft.floor = location.floor;
+  const point = [location.position[0], location.position[2]];
+  if (draft.points.some(other => Math.hypot(point[0] - other[0], point[1] - other[1]) < .3)) {
+    announce(`Tippe weiter weg: Mitte von ${splitNames[draft.points.length]}.`); return;
+  }
+  draft.points.push(point);
+  if (draft.points.length < splitNames.length) {
+    announce(`Tippe jetzt in die Mitte: ${splitNames[draft.points.length]}.`); return;
+  }
+  cancelSplit();
+  const next = structuredClone(model);
+  const target = next.levels[draft.floor];
+  const ids = splitNames.map((name, i) => i === 2 ? draft.id : crypto.randomUUID());
+  const occupied = new Set();
+  target.floors = target.floors.flatMap(surface => {
+    if (surface.binding !== draft.id || !['floor', 'floor plain'].includes(surface.material)) return [surface];
+    return draft.points.flatMap((point, index) => {
+      const polygon = draft.points.reduce((points, other, i) => i === index ? points : clipNearer(points, point, other), surface.points);
+      const area = Math.abs(polygon.reduce((total, vertex, i) => {
+        const following = polygon[(i + 1) % polygon.length];
+        return total + vertex[0] * following[1] - vertex[1] * following[0];
+      }, 0)) / 2;
+      if (polygon.length < 3 || area < .03) return [];
+      occupied.add(index);
+      return [{ ...surface, points: polygon, binding: ids[index], seamless: true }];
+    });
+  });
+  if (occupied.size !== 3) { announce('Die Punkte teilen den Boden nicht in drei Flächen. Bitte erneut versuchen.'); return; }
+  for (const [index, id] of ids.entries()) {
+    next.bindings[id] = { name: splitNames[index], entities: index === 2 ? next.bindings[draft.id].entities : [] };
+  }
+  if (await save(next)) {
+    editing = false;
+    editor.hidden = true;
+    $('#edit').setAttribute('aria-pressed', 'false');
+    rebuildScene();
+    selectObject(null);
+    announce('Esszimmer, Küche und Wohnzimmer sind jetzt getrennt anklickbar.');
+  }
+}
+
 function renderSelection() {
   let binding = model.bindings[selected];
   selection.hidden = !binding;
@@ -263,6 +288,11 @@ function renderSelection() {
     for (const entity of entities) selection.append(deviceControl(entity));
     if (isRoom(selected)) {
       const room = roomSelection?.id === selected ? roomSelection : null;
+      for (const entity of room?.shared_lights ?? roomInfo.get(selected)?.shared_lights ?? []) {
+        const row = node('div', '', 'entity-title');
+        row.append(node('span', `${entityName(entity)} (raumübergreifend)`), node('span', translatedState(states.get(entity)), 'state'));
+        selection.append(row);
+      }
       const message = room?.pending ? 'Raumgeräte werden geladen …'
         : room?.error ? 'Der Home-Assistant-Bereich konnte nicht geladen werden.'
         : room?.matched === false && !preview ? 'Kein eindeutig gleichnamiger Home-Assistant-Bereich gefunden.'
@@ -312,6 +342,17 @@ function renderSelection() {
     delete replacement.bindings[id];
     if (await save(replacement)) { selected = null; rebuildScene(); renderSelection(); }
   }));
+  if (isRoom(id) && /^(?:Fußbodenheizung )?Wohnbereich$/i.test(binding.name.trim())) {
+    buttons.append(button('Wohnbereich aufteilen', () => {
+      if (splitDraft) { cancelSplit(); return; }
+      if (!viewer) return;
+      drawing = false;
+      $('#place').textContent = 'Im Modell platzieren';
+      splitDraft = { id, points: [], floor: null };
+      viewer.place(true, id);
+      announce('Tippe zuerst in die Mitte vom Esszimmer, dann Küche und Wohnzimmer.');
+    }));
+  }
   selection.append(nameLabel, fields, buttons);
   for (const entity of binding.entities) {
     const item = node('div', '', 'binding');
@@ -349,6 +390,7 @@ function renderSelection() {
 }
 
 async function placeObject(location) {
+  if (splitDraft) { await placeSplitPoint(location); return; }
   if (!drawing) return;
   const next = structuredClone(model);
   const kind = $('#kind').value;
@@ -371,8 +413,7 @@ async function placeObject(location) {
 async function refreshRooms() {
   try {
     roomInfo = new Map(Object.entries(await api('rooms')));
-    updateRoomPins();
-    viewer?.setStates(states, roomInfo);
+      viewer?.setStates(states, roomInfo);
   } catch { /* Directly linked devices still work if the areas cannot be loaded. */ }
 }
 
@@ -381,7 +422,7 @@ async function refreshStates(force = false) {
     states = new Map((await api('entities')).map(state => [state.entity_id, state]));
     cards.paint(cardValue);
     viewer?.setStates(states, roomInfo);
-    const signature = JSON.stringify(selectionEntities().map(entity => states.get(entity)));
+    const signature = JSON.stringify([...selectionEntities(), ...(roomInfo.get(selected)?.shared_lights ?? [])].map(entity => states.get(entity)));
     if (!editing && (force || (signature !== stateSignature && !selection.contains(document.activeElement)))) renderSelection();
     stateSignature = signature;
   } catch (error) { announce(error.message); }
@@ -391,6 +432,7 @@ async function init() {
   ({ model, revision, preview } = await api('model'));
   rebuildScene(); void refreshRooms(); announce(preview ? 'Lokale Vorschau · Gerätebefehle deaktiviert' : '');
   for (const tab of document.querySelectorAll('[data-floor]')) tab.addEventListener('click', () => {
+    cancelSplit();
     floor = tab.dataset.floor;
     for (const control of document.querySelectorAll('[data-floor]')) control.setAttribute('aria-pressed', String(control === tab));
     viewer?.setFloor(floor); selectObject(null);
@@ -402,6 +444,7 @@ async function init() {
     cards.show(visible);
   });
   $('#edit').addEventListener('click', (event) => {
+    cancelSplit();
     editing = !editing; editor.hidden = !editing;
     event.target.setAttribute('aria-pressed', String(editing));
     if (!editing && drawing) { drawing = false; viewer?.place(false); announce(); }
@@ -411,6 +454,7 @@ async function init() {
   });
   $('#place').addEventListener('click', (event) => {
     if (!viewer) { announce('Importiere zuerst ein Modell.'); return; }
+    cancelSplit();
     drawing = !drawing; viewer.place(drawing);
     event.target.textContent = drawing ? 'Platzieren abbrechen' : 'Im Modell platzieren';
     announce(drawing ? 'Tippe im Modell auf die gewünschte Stelle.' : '');
