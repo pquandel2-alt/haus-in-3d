@@ -13,6 +13,10 @@ const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
 let roomSelection = null;
 const expandedRoomDevices = new Set();
+const coverViews = new Map(), activeCovers = new Map(), coverBadges = new Map();
+const coverMoving = state => ['opening', 'closing'].includes(state?.state);
+const coverPosition = state => Number.isFinite(state?.attributes?.current_position) ? state.attributes.current_position
+  : state?.state === 'closed' ? 0 : null;
 function roomDevice(id) {
   const state = states.get(id);
   if (domain(id) === 'light') {
@@ -130,14 +134,69 @@ function translatedState(state) {
   return Number.isFinite(Number(value)) && unit ? `${numeric.format(Number(value))} ${unit}` : value;
 }
 
+function paintCover(entity, state, target = activeCovers.get(entity)?.target ?? null) {
+  coverViews.get(entity)?.(state, target);
+  const badge = coverBadges.get(entity);
+  if (badge) {
+    badge.textContent = translatedState(state);
+    badge.dataset.active = String(coverMoving(state));
+  }
+}
+
+function followCover(entity, action, value) {
+  const started = Date.now();
+  const target = action === 'set_cover_position' ? value : action === 'open_cover' ? 100 : action === 'close_cover' ? 0 : null;
+  const previous = activeCovers.get(entity);
+  clearTimeout(previous?.timer);
+  const follow = { started, target, lastChange: started, latest: states.get(entity), timer: null };
+  activeCovers.set(entity, follow);
+  paintCover(entity, follow.latest, target);
+
+  async function poll() {
+    if (activeCovers.get(entity) !== follow) return;
+    if (Date.now() - started > 55000) { finish(); return; }
+    try {
+      const current = await api(`cover-state?id=${encodeURIComponent(entity)}`);
+      if (activeCovers.get(entity) !== follow) return;
+      const before = follow.latest, pos = coverPosition(current);
+      const changed = before?.state !== current.state || coverPosition(before) !== pos;
+      if (changed) follow.lastChange = Date.now();
+      follow.latest = current;
+      states.set(entity, current);
+      if (changed) {
+        cards.paint(cardValue);
+        viewer?.setStates(states, roomInfo);
+      }
+      paintCover(entity, current, target);
+      const reached = target !== null && (pos !== null ? Math.abs(pos - target) <= 1
+        : target === 100 && current.state === 'open');
+      const elapsed = Date.now() - started;
+      if (reached && !coverMoving(current) || (!coverMoving(current) && elapsed > 6500 && Date.now() - follow.lastChange > 3500)) {
+        finish(); return;
+      }
+    } catch { /* Retry a short-lived reconnect without inventing motion. */ }
+    if (activeCovers.get(entity) === follow) follow.timer = setTimeout(poll, 350);
+  }
+
+  function finish() {
+    if (activeCovers.get(entity) !== follow) return;
+    activeCovers.delete(entity);
+    paintCover(entity, states.get(entity), null);
+  }
+
+  void poll();
+}
+
 async function runAction(control, entity, action, value) {
   const object = selected;
   control.disabled = true;
   try {
     await api('command', 'POST', { object, entity, action, value });
     announce();
-    if (selected === object) await refreshStates(true);
-  } catch (error) { announce(error.message); }
+    if (domain(entity) === 'cover') followCover(entity, action, value);
+    else if (selected === object) await refreshStates(true);
+    return true;
+  } catch (error) { announce(error.message); return false; }
   finally { control.disabled = false; }
 }
 
@@ -148,7 +207,16 @@ function deviceControl(entity) {
   const row = node('div', '', 'entity');
   row.append(title);
   if (!state || ['unavailable', 'unknown'].includes(state.state)) return row;
-  if (domain(entity) === 'cover') { row.append(designs.cover(entity, state)); return row; }
+  if (domain(entity) === 'cover') {
+    const panel = designs.cover(entity, state);
+    coverViews.set(entity, (current, target) => {
+      title.querySelector('.state').textContent = translatedState(current);
+      panel.updatePosition(current, target);
+    });
+    row.append(panel);
+    paintCover(entity, state);
+    return row;
+  }
   if (domain(entity) === 'light') { row.append(designs.light(entity, state)); return row; }
   const actions = node('div', '', 'actions');
   const add = (label, action, value) => {
@@ -302,7 +370,8 @@ function roomDeviceGroup(label, entities) {
     });
     const summary = node('summary', '', 'room-device-summary');
     const badge = node('span', translatedState(state), 'room-device-state');
-    badge.dataset.active = String(state?.state === 'on' || state?.state === 'opening' || state?.state === 'closing');
+    badge.dataset.active = String(state?.state === 'on' || coverMoving(state));
+    if (domain(entity) === 'cover') coverBadges.set(entity, badge);
     summary.append(node('strong', entityName(entity)), badge);
     const controls = deviceControl(entity);
     controls.querySelector('.entity-title')?.remove();
@@ -313,6 +382,8 @@ function roomDeviceGroup(label, entities) {
 }
 
 function renderSelection() {
+  coverViews.clear();
+  coverBadges.clear();
   let binding = model.bindings[selected];
   selection.hidden = !binding;
   selection.classList.toggle('room-selection', Boolean(binding && !editing && isRoom(selected)));
@@ -472,11 +543,19 @@ async function refreshRooms() {
 
 async function refreshStates(force = false) {
   try {
-    states = new Map((await api('entities')).map(state => [state.entity_id, state]));
+    const snapshot = new Map((await api('entities')).map(state => [state.entity_id, state]));
+    for (const [id, follow] of activeCovers) if (follow.latest) snapshot.set(id, follow.latest);
+    states = snapshot;
+    for (const [id, state] of states) {
+      if (domain(id) !== 'cover') continue;
+      if (coverMoving(state) && !activeCovers.has(id)) followCover(id, null, null);
+      else paintCover(id, state);
+    }
     cards.paint(cardValue);
     viewer?.setStates(states, roomInfo);
     const signature = JSON.stringify([...selectionEntities(), ...(roomInfo.get(selected)?.shared_lights ?? [])].map(entity => states.get(entity)));
-    if (!editing && (force || (signature !== stateSignature && !selection.contains(document.activeElement)))) renderSelection();
+    if (!editing && (force || (signature !== stateSignature && !selection.contains(document.activeElement)
+      && ![...coverViews.keys()].some(id => activeCovers.has(id))))) renderSelection();
     stateSignature = signature;
   } catch (error) { announce(error.message); }
 }
@@ -530,7 +609,7 @@ async function init() {
     setTimeout(() => URL.revokeObjectURL(link.href), 500);
   });
   await refreshStates();
-  setInterval(refreshStates, 8000);
+  setInterval(refreshStates, 4000);
   setInterval(() => cards.paint(cardValue), 30000);
 }
 

@@ -56,6 +56,8 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   const walls = [];
   const anchors = new Map();
   const windows = [];
+  let shutterFrame = 0;
+  const reduceShutterMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const lamps = [];
   const roomFloors = [];
   let visibleFloor = floor;
@@ -116,7 +118,46 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     outline.scale.set(1.035, 1.035, 1.035);
     outline.visible = false;
     mesh.add(outline);
-    windows.push({ mesh, shutter, blind, seams, step, height, outline });
+    windows.push({ mesh, shutter, blind, seams, step, height, outline, current: 0, target: null, start: 0, from: 0 });
+  }
+
+  function drawShutter(windowMesh, fraction) {
+    const { shutter, blind, seams, step, height } = windowMesh;
+    const lowered = fraction * height;
+    windowMesh.current = fraction;
+    shutter.visible = lowered > .001;
+    if (!shutter.visible) return;
+    blind.scale.y = lowered;
+    blind.position.y = (height - lowered) / 2;
+    seams.setDrawRange(0, Math.min(seams.attributes.position.count, 2 * Math.floor(lowered / step)));
+  }
+
+  function tickShutters(now) {
+    shutterFrame = 0;
+    let unfinished = false;
+    for (const windowMesh of windows) {
+      if (!windowMesh.start) continue;
+      const progress = Math.min(1, (now - windowMesh.start) / 165);
+      drawShutter(windowMesh, THREE.MathUtils.lerp(windowMesh.from, windowMesh.target, progress));
+      if (progress === 1) windowMesh.start = 0;
+      else unfinished = true;
+    }
+    render();
+    if (unfinished) shutterFrame = requestAnimationFrame(tickShutters);
+  }
+
+  function setShutter(windowMesh, fraction) {
+    if (windowMesh.target === fraction) return;
+    if (windowMesh.target === null || reduceShutterMotion) {
+      windowMesh.start = 0;
+      windowMesh.target = fraction;
+      drawShutter(windowMesh, fraction);
+      return;
+    }
+    windowMesh.from = windowMesh.current;
+    windowMesh.target = fraction;
+    windowMesh.start = performance.now();
+    if (!shutterFrame) shutterFrame = requestAnimationFrame(tickShutters);
   }
 
   function uprightMesh(group, surface, door = false) {
@@ -400,7 +441,8 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
         glow.material.uniforms.strength.value = .09 + .24 * level;
         highlight(mesh, mesh === pinned, mesh === pinned || mesh === hovered);
       }
-      for (const { mesh, shutter, blind, seams, step, height, outline } of windows) {
+      for (const windowMesh of windows) {
+        const { mesh, outline } = windowMesh;
         const linked = model.bindings[mesh.userData.binding]?.entities ?? [];
         const covers = linked.filter(id => id.startsWith('cover.'));
         const cover = covers.find(id => ['shutter', 'blind', 'shade'].includes(states.get(id)?.attributes?.device_class)) ?? covers[0];
@@ -408,15 +450,8 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
         mesh.userData.windowOpen = contactOpen;
         outline.visible = contactOpen;
         highlight(mesh, mesh === pinned, mesh === pinned || mesh === hovered);
-        const lowered = shutterFraction(states.get(cover)) * height;
         mesh.material.color.set(contactOpen ? '#ff555d' : '#81c5ef');
-        shutter.visible = lowered > .001;
-        if (shutter.visible) {
-          blind.scale.y = lowered;
-          blind.position.y = (height - lowered) / 2;
-          const count = Math.min(seams.attributes.position.count, 2 * Math.floor(lowered / step));
-          seams.setDrawRange(0, count);
-        }
+        setShutter(windowMesh, shutterFraction(states.get(cover)));
       }
       render();
     },
@@ -426,6 +461,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
       renderer.domElement.style.cursor = value ? 'crosshair' : '';
     },
     dispose() {
+      if (shutterFrame) cancelAnimationFrame(shutterFrame);
       resize.disconnect();
       orbit.dispose();
       scene.traverse((node) => {

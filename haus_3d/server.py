@@ -200,6 +200,13 @@ class Handler(BaseHTTPRequestHandler):
                 states = [] if DEMO else ha_request("states")
                 self.send(200, [{"entity_id": e["entity_id"], "state": e["state"],
                                  "attributes": {k: v for k, v in e.get("attributes", {}).items() if k in ATTRIBUTES}} for e in states])
+            elif method == "GET" and path == "/api/cover-state":
+                entity = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+                require(not DEMO and entity.startswith("cover.") and string_matches(ENTITY_ID, entity),
+                        "Ungültiger Rollladen.")
+                state = ha_request(f"states/{entity}")
+                self.send(200, {"entity_id": state["entity_id"], "state": state["state"],
+                                "attributes": {k: v for k, v in state.get("attributes", {}).items() if k in ATTRIBUTES}})
             elif method == "GET" and path == "/api/rooms":
                 self.send(200, room_devices_map(STORE.read()["model"]))
             elif method == "GET" and path == "/api/room":

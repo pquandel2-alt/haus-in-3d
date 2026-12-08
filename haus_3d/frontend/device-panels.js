@@ -34,9 +34,9 @@ export function makeDeviceDesign(node, button, runAction) {
   function cover(entity, state) {
     const attrs = state.attributes;
     const features = attrs.supported_features ?? 3;
-    const hasPosition = finitePosition(attrs.current_position);
-    const current = hasPosition ? Math.round(attrs.current_position)
-      : state.state === 'closed' ? 0 : state.state === 'open' ? 100 : null;
+    const positionOf = snapshot => finitePosition(snapshot?.attributes?.current_position) ? Math.round(snapshot.attributes.current_position)
+      : snapshot?.state === 'closed' ? 0 : snapshot?.state === 'open' ? 100 : null;
+    let current = positionOf(state);
     const art = node('div', '', 'shutter-art');
     const glass = node('div', '', 'shutter-window');
     const slats = node('div', '', 'shutter-slats');
@@ -52,14 +52,29 @@ export function makeDeviceDesign(node, button, runAction) {
     hero.append(art, readout);
     const panel = node('div', '', 'cover-panel');
     const show = value => art.style.setProperty('--cover-opening', `${value}%`);
+    const statusText = node('span', '', 'shutter-target-text');
+    readout.append(statusText);
     show(current ?? 100);
+    panel.updatePosition = (snapshot, target) => {
+      current = positionOf(snapshot);
+      show(current ?? 100);
+      caption.textContent = moving[snapshot?.state] ?? 'Aktuelle Öffnung';
+      percent.textContent = current === null ? '–' : `${current} %`;
+      statusText.textContent = target === null ? '' : `Ziel ${target} %`;
+    };
     const controls = node('div', '', 'cover-controls');
     if (features & 1) controls.append(action('↑ Öffnen', 'open_cover', entity, null, 'action-panel'));
     if (features & 8) controls.append(action('Stopp', 'stop_cover', entity, null, 'action-panel'));
     if (features & 2) controls.append(action('↓ Schließen', 'close_cover', entity, null, 'action-panel'));
     panel.append(hero, controls);
     if (features & 4) {
-      let draft = current ?? 50, gesture = null, busy = false;
+      let draft = current ?? 50, gesture = null, busy = false, keyboardDraft = false;
+      let target = null;
+      const targetLine = node('span', '', 'shutter-target-line');
+      targetLine.hidden = true;
+      targetLine.setAttribute('aria-hidden', 'true');
+      art.append(targetLine);
+      const paintActual = panel.updatePosition;
       const grip = node('span', '', 'shutter-grip');
       grip.setAttribute('aria-hidden', 'true');
       art.append(grip);
@@ -74,23 +89,31 @@ export function makeDeviceDesign(node, button, runAction) {
 
       function display(value, pending = false) {
         draft = value ?? 50;
-        show(value ?? 100);
-        percent.textContent = value === null ? '–' : `${value} %`;
-        caption.textContent = pending ? 'Zielöffnung' : moving[state.state] ?? 'Aktuelle Öffnung';
+        targetLine.hidden = !pending || value === null;
+        if (!targetLine.hidden) art.style.setProperty('--target-opening', `${value}%`);
+        statusText.textContent = !targetLine.hidden ? `Ziel ${value} %` : '';
         art.setAttribute('aria-valuenow', String(draft));
-        art.setAttribute('aria-valuetext', value === null ? 'Position unbekannt' : `${value} Prozent offen`);
+        art.setAttribute('aria-valuetext', value === null ? 'Position unbekannt' : `${value} Prozent offen${pending ? ' als Ziel' : ''}`);
       }
+
+      panel.updatePosition = (snapshot, nextTarget) => {
+        target = nextTarget;
+        paintActual(snapshot, target);
+        if (!gesture && !keyboardDraft && !busy) display(target ?? current, target !== null);
+        else display(draft, true);
+      };
 
       function commit(value) {
         if (busy) return;
-        if (value === current) { display(current); return; }
+        if (value === current && target === null) { keyboardDraft = false; display(current); return; }
         busy = true;
         art.setAttribute('aria-disabled', 'true');
+        keyboardDraft = false;
         display(value, true);
         void runAction(art, entity, 'set_cover_position', value).finally(() => {
           busy = false;
           art.removeAttribute('aria-disabled');
-          if (art.isConnected) display(current);
+          if (art.isConnected) display(target ?? current, target !== null);
         });
       }
 
@@ -101,7 +124,7 @@ export function makeDeviceDesign(node, button, runAction) {
       function cancelPointer(event) {
         if (gesture?.id !== event.pointerId) return;
         clearGesture();
-        display(current);
+        display(target ?? current, target !== null);
       }
 
       art.addEventListener('pointerdown', event => {
@@ -125,7 +148,7 @@ export function makeDeviceDesign(node, button, runAction) {
         const moved = gesture.moved || Math.abs(delta) >= 4;
         clearGesture();
         if (moved) commit(value);
-        else display(current);
+        else display(target ?? current, target !== null);
       });
       art.addEventListener('pointercancel', cancelPointer);
       art.addEventListener('lostpointercapture', cancelPointer);
@@ -134,12 +157,14 @@ export function makeDeviceDesign(node, button, runAction) {
         const next = { ArrowUp: draft + 5, ArrowDown: draft - 5, Home: 0, End: 100 }[event.key];
         if (Number.isFinite(next)) {
           event.preventDefault();
+          keyboardDraft = true;
           display(clampPosition(next), true);
         } else if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           commit(draft);
         } else if (event.key === 'Escape') {
-          display(current);
+          keyboardDraft = false;
+          display(target ?? current, target !== null);
         }
       });
       display(current);
