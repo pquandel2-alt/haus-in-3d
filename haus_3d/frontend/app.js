@@ -11,6 +11,7 @@ const file = $('#file');
 const domain = (entity) => entity.split('.')[0];
 const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
+let roomSelection = null;
 let states = new Map(), preview = false, stateSignature = '', saving = false;
 const designs = makeDeviceDesign(node, button, runAction);
 const cards = liveCards($('#live-layer'), node, (id) => { selected = id; renderSelection(); });
@@ -70,7 +71,7 @@ function rebuildScene() {
   if (!welcome.hidden) return;
   try {
     viewer = showHouse({ viewport: $('#viewport'), model, floor,
-      onSelect(id) { selected = id; renderSelection(); }, onPlace: placeObject, onFrame: cards.project });
+      onSelect: selectObject, onPlace: placeObject, onFrame: cards.project });
     viewer.setStates(states);
   } catch (error) {
     announce('Die 3D-Ansicht konnte in diesem Browser nicht gestartet werden.');
@@ -174,16 +175,53 @@ function deviceControl(entity) {
   return row;
 }
 
+function isRoom(id) {
+  return Boolean(id && Object.values(model.levels).some(level =>
+    level.floors.some(surface => surface.binding === id && ['floor', 'floor plain'].includes(surface.material))));
+}
+
+function selectionEntities() {
+  const linked = model.bindings[selected]?.entities ?? [];
+  if (!isRoom(selected)) return linked;
+  if (roomSelection?.id === selected && roomSelection.entities) return roomSelection.entities;
+  return linked.filter(entity => ['light', 'switch', 'fan', 'media_player', 'input_boolean'].includes(domain(entity)));
+}
+
+function selectObject(id) {
+  selected = id;
+  roomSelection = isRoom(id) && !editing ? { id, pending: true } : null;
+  renderSelection();
+  if (!roomSelection) return;
+  const request = roomSelection;
+  void api(`room?id=${encodeURIComponent(id)}`).then(result => {
+    if (roomSelection !== request || selected !== id) return;
+    Object.assign(request, result, { pending: false });
+    renderSelection();
+  }).catch(() => {
+    if (roomSelection !== request || selected !== id) return;
+    Object.assign(request, { pending: false, error: true });
+    renderSelection();
+  });
+}
+
 function renderSelection() {
   let binding = model.bindings[selected];
   selection.hidden = !binding;
   if (!binding) return;
   const head = node('div', '', 'selection-head');
-  head.append(node('h2', binding.name), button('Schließen', () => { selected = null; renderSelection(); }));
+  head.append(node('h2', binding.name), button('Schließen', () => selectObject(null)));
   selection.replaceChildren(head);
   if (!editing) {
-    for (const entity of binding.entities) selection.append(deviceControl(entity));
-    if (!binding.entities.length) selection.append(node('p', 'Diesem Objekt sind noch keine Geräte zugeordnet.'));
+    const entities = selectionEntities();
+    for (const entity of entities) selection.append(deviceControl(entity));
+    if (isRoom(selected)) {
+      const room = roomSelection?.id === selected ? roomSelection : null;
+      const message = room?.pending ? 'Raumgeräte werden geladen …'
+        : room?.error ? 'Der Home-Assistant-Bereich konnte nicht geladen werden.'
+        : room?.matched === false && !preview ? 'Kein eindeutig gleichnamiger Home-Assistant-Bereich gefunden.'
+        : !entities.length ? 'Für diesen Raum sind keine schaltbaren Geräte hinterlegt.' : '';
+      if (message) selection.append(node('p', message));
+    } else if (!entities.length) selection.append(node('p', 'Diesem Objekt sind noch keine Geräte zugeordnet.'));
     return;
   }
   const id = selected;
@@ -288,7 +326,7 @@ async function refreshStates(force = false) {
     states = new Map((await api('entities')).map(state => [state.entity_id, state]));
     cards.paint(cardValue);
     viewer?.setStates(states);
-    const signature = JSON.stringify(model.bindings[selected]?.entities.map(entity => states.get(entity)) ?? []);
+    const signature = JSON.stringify(selectionEntities().map(entity => states.get(entity)));
     if (!editing && (force || (signature !== stateSignature && !selection.contains(document.activeElement)))) renderSelection();
     stateSignature = signature;
   } catch (error) { announce(error.message); }
@@ -300,7 +338,7 @@ async function init() {
   for (const tab of document.querySelectorAll('[data-floor]')) tab.addEventListener('click', () => {
     floor = tab.dataset.floor;
     for (const control of document.querySelectorAll('[data-floor]')) control.setAttribute('aria-pressed', String(control === tab));
-    selected = null; viewer?.setFloor(floor); renderSelection();
+    viewer?.setFloor(floor); selectObject(null);
   });
   $('#reset').addEventListener('click', () => viewer?.fit());
   $('#show-values').addEventListener('click', (event) => {
@@ -313,7 +351,7 @@ async function init() {
     event.target.setAttribute('aria-pressed', String(editing));
     if (!editing && drawing) { drawing = false; viewer?.place(false); announce(); }
     $('#place').textContent = 'Im Modell platzieren';
-    renderSelection();
+    selectObject(selected);
   });
   $('#place').addEventListener('click', (event) => {
     if (!viewer) { announce('Importiere zuerst ein Modell.'); return; }
