@@ -6,7 +6,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 from websockets.exceptions import WebSocketException
@@ -61,13 +61,41 @@ def authenticated_admin(user_id):
         return user_id in ADMIN_CACHE[1]
 
 
+ROOM_DOMAINS = {"light", "switch", "fan", "input_boolean", "media_player"}
+ROOMS_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
+{%- for area in areas() -%}
+  {%- set ns.items = ns.items + [{"name": area_name(area), "entities": area_entities(area)}] -%}
+{%- endfor -%}
+{{ ns.items | to_json }}"""
+
+
+def room_devices(model, binding_id):
+    binding = model["bindings"].get(binding_id)
+    is_room = any(surface["binding"] == binding_id and surface["material"] in ("floor", "floor plain")
+                  for level in model["levels"].values() for surface in level["floors"])
+    if not binding or not is_room:
+        return None
+    local = [entity for entity in binding["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS]
+    if DEMO:
+        return {"matched": False, "entities": local}
+    name = binding["name"].strip().casefold()
+    areas = ha_request("template", {"template": ROOMS_TEMPLATE})
+    matches = [area for area in areas if area["name"].strip().casefold() == name]
+    mapped = [entity for entity in matches[0]["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS] if len(matches) == 1 else []
+    return {"matched": len(matches) == 1, "entities": list(dict.fromkeys(local + sorted(mapped)))}
+
+
 def command(payload, model):
     require(isinstance(payload, dict), "Ungültige Geräteaktion.")
     entity, action = payload.get("entity"), payload.get("action")
     obj = payload.get("object")
     require(string_matches(ENTITY_ID, entity) and isinstance(obj, str), "Wähle ein zugeordnetes Gerät.")
-    require(entity in model["bindings"].get(obj, {}).get("entities", []), "Das Gerät gehört nicht zu diesem Objekt.")
     domain = entity.split(".", 1)[0]
+    linked = entity in model["bindings"].get(obj, {}).get("entities", [])
+    if not linked and domain in ROOM_DOMAINS:
+        room = room_devices(model, obj)
+        linked = room is not None and entity in room["entities"]
+    require(linked, "Das Gerät gehört nicht zu diesem Objekt oder Raum.")
     require(isinstance(action, str) and action in SERVICES.get(domain, ()), "Diese Aktion ist für das Gerät nicht verfügbar.")
     data = {"entity_id": entity}
     if action == "set_cover_position":
@@ -143,6 +171,10 @@ class Handler(BaseHTTPRequestHandler):
                 states = [] if DEMO else ha_request("states")
                 self.send(200, [{"entity_id": e["entity_id"], "state": e["state"],
                                  "attributes": {k: v for k, v in e.get("attributes", {}).items() if k in ATTRIBUTES}} for e in states])
+            elif method == "GET" and path == "/api/room":
+                binding_id = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+                room = room_devices(STORE.read()["model"], binding_id)
+                self.send(200 if room is not None else 404, room if room is not None else {"error": "Raum nicht gefunden."})
             elif method == "POST" and path == "/api/command":
                 require(not DEMO, "In der lokalen Vorschau sind keine Geräte verbunden.")
                 command(self.body(), STORE.read()["model"])
