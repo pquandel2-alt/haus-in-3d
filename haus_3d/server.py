@@ -61,7 +61,7 @@ def authenticated_admin(user_id):
         return user_id in ADMIN_CACHE[1]
 
 
-ROOM_DOMAINS = {"light", "switch", "fan", "input_boolean", "media_player"}
+ROOM_DOMAINS = {"light", "cover"}
 ROOMS_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
 {%- for area in areas() -%}
   {%- set ns.items = ns.items + [{"name": area_name(area), "entities": area_entities(area)}] -%}

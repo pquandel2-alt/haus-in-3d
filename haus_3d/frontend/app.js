@@ -12,6 +12,8 @@ const domain = (entity) => entity.split('.')[0];
 const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
 let roomSelection = null;
+const expandedRoomDevices = new Set();
+const roomDevice = id => ['light', 'cover'].includes(domain(id));
 let splitDraft = null;
 const localId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   byte => byte.toString(16).padStart(2, '0')).join('');
@@ -189,9 +191,9 @@ function isRoom(id) {
 function selectionEntities() {
   const linked = model.bindings[selected]?.entities ?? [];
   if (!isRoom(selected)) return linked;
-  if (roomSelection?.id === selected && roomSelection.entities) return roomSelection.entities;
-  if (roomInfo.has(selected)) return roomInfo.get(selected).entities;
-  return linked.filter(entity => ['light', 'switch', 'fan', 'media_player', 'input_boolean'].includes(domain(entity)));
+  if (roomSelection?.id === selected && roomSelection.entities) return roomSelection.entities.filter(roomDevice);
+  if (roomInfo.has(selected)) return roomInfo.get(selected).entities.filter(roomDevice);
+  return linked.filter(roomDevice);
 }
 
 function selectObject(id) {
@@ -278,29 +280,69 @@ async function placeSplitPoint(location) {
   }
 }
 
+function roomDeviceGroup(label, entities) {
+  const section = node('section', '', 'room-device-group');
+  section.append(node('h3', label));
+  for (const entity of entities) {
+    const key = `${selected}:${entity}`;
+    const state = states.get(entity);
+    const details = node('details', '', 'room-device');
+    details.open = expandedRoomDevices.has(key);
+    details.addEventListener('toggle', () => {
+      if (details.open) expandedRoomDevices.add(key);
+      else expandedRoomDevices.delete(key);
+    });
+    const summary = node('summary', '', 'room-device-summary');
+    const badge = node('span', translatedState(state), 'room-device-state');
+    badge.dataset.active = String(state?.state === 'on' || state?.state === 'opening' || state?.state === 'closing');
+    summary.append(node('strong', entityName(entity)), badge);
+    const controls = deviceControl(entity);
+    controls.querySelector('.entity-title')?.remove();
+    details.append(summary, controls);
+    section.append(details);
+  }
+  return section;
+}
+
 function renderSelection() {
   let binding = model.bindings[selected];
   selection.hidden = !binding;
+  selection.classList.toggle('room-selection', Boolean(binding && !editing && isRoom(selected)));
   if (!binding) return;
   const head = node('div', '', 'selection-head');
   head.append(node('h2', (!editing && isRoom(selected) && (roomSelection?.id === selected ? roomSelection.label : null)) || (!editing && roomInfo.get(selected)?.label) || binding.name), button('Schließen', () => selectObject(null)));
   selection.replaceChildren(head);
   if (!editing) {
     const entities = selectionEntities();
-    for (const entity of entities) selection.append(deviceControl(entity));
     if (isRoom(selected)) {
+      for (const [prefix, label] of [['light.', 'Lichter'], ['cover.', 'Rollläden']]) {
+        const devices = entities.filter(entity => entity.startsWith(prefix));
+        if (devices.length) selection.append(roomDeviceGroup(label, devices));
+      }
       const room = roomSelection?.id === selected ? roomSelection : null;
-      for (const entity of room?.shared_lights ?? roomInfo.get(selected)?.shared_lights ?? []) {
-        const row = node('div', '', 'entity-title');
-        row.append(node('span', `${entityName(entity)} (raumübergreifend)`), node('span', translatedState(states.get(entity)), 'state'));
-        selection.append(row);
+      const shared = room?.shared_lights ?? roomInfo.get(selected)?.shared_lights ?? [];
+      if (shared.length) {
+        const extras = node('section', '', 'room-device-group room-shared');
+        extras.append(node('h3', 'Raumübergreifendes Licht'));
+        for (const entity of shared) {
+          const state = states.get(entity);
+          const row = node('div', '', 'room-device-summary');
+          const badge = node('span', translatedState(state), 'room-device-state');
+          badge.dataset.active = String(state?.state === 'on');
+          row.append(node('span', entityName(entity)), badge);
+          extras.append(row);
+        }
+        selection.append(extras);
       }
       const message = room?.pending ? 'Raumgeräte werden geladen …'
         : room?.error ? 'Der Home-Assistant-Bereich konnte nicht geladen werden.'
         : room?.matched === false && !preview ? 'Kein eindeutig gleichnamiger Home-Assistant-Bereich gefunden.'
-        : !entities.length ? 'Für diesen Raum sind keine schaltbaren Geräte hinterlegt.' : '';
+        : !entities.length && !shared.length ? 'Für diesen Raum sind keine Lichter oder Rollläden hinterlegt.' : '';
       if (message) selection.append(node('p', message));
-    } else if (!entities.length) selection.append(node('p', 'Diesem Objekt sind noch keine Geräte zugeordnet.'));
+    } else {
+      for (const entity of entities) selection.append(deviceControl(entity));
+      if (!entities.length) selection.append(node('p', 'Diesem Objekt sind noch keine Geräte zugeordnet.'));
+    }
     return;
   }
   const id = selected;

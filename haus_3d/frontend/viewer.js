@@ -9,6 +9,13 @@ const colors = {
   mat: '#726388', furn: '#69798e',
 };
 
+function windowIsOpen(linked, states) {
+  const sensors = linked.filter(id => id.startsWith('binary_sensor.')).map(id => states.get(id)).filter(Boolean);
+  const contacts = sensors.filter(sensor => ['window', 'opening', 'door', 'garage_door'].includes(sensor.attributes?.device_class));
+  if (contacts.length) return contacts.some(sensor => sensor.state === 'on');
+  return sensors.length === 1 && !sensors[0].attributes?.device_class && sensors[0].state === 'on';
+}
+
 function shutterFraction(state) {
   if (!state || ['unknown', 'unavailable'].includes(state.state)) return 0;
   const position = state.attributes?.current_position;
@@ -104,7 +111,12 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     shutter.add(lines);
     shutter.visible = false;
     mesh.add(shutter);
-    windows.push({ mesh, shutter, blind, seams, step, height });
+    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry),
+      new THREE.LineBasicMaterial({ color: '#ff555d' }));
+    outline.scale.set(1.035, 1.035, 1.035);
+    outline.visible = false;
+    mesh.add(outline);
+    windows.push({ mesh, shutter, blind, seams, step, height, outline });
   }
 
   function uprightMesh(group, surface, door = false) {
@@ -306,7 +318,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     if (!mesh) return;
     const roomLevel = mesh.userData.roomLevel ?? 0;
     const level = mesh.userData.lampLevel ?? 0;
-    mesh.material.emissive.set(active ? (fixed ? '#246780' : '#183945') : level ? '#e5a331' : roomLevel ? '#c98932' : 0);
+    mesh.material.emissive.set(active ? (fixed ? '#246780' : '#183945') : mesh.userData.windowOpen ? '#a20f1e' : level ? '#e5a331' : roomLevel ? '#c98932' : 0);
     mesh.material.emissiveIntensity = active ? 1 : level ? .6 + .5 * level : roomLevel ? .16 + .28 * roomLevel : 1;
   }
   const cameraOffset = new THREE.Vector3(), wallCenter = new THREE.Vector3(), projected = new THREE.Vector3();
@@ -388,14 +400,16 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
         glow.material.uniforms.strength.value = .09 + .24 * level;
         highlight(mesh, mesh === pinned, mesh === pinned || mesh === hovered);
       }
-      for (const { mesh, shutter, blind, seams, step, height } of windows) {
+      for (const { mesh, shutter, blind, seams, step, height, outline } of windows) {
         const linked = model.bindings[mesh.userData.binding]?.entities ?? [];
-        const contact = linked.find(id => id.startsWith('binary_sensor.'));
         const covers = linked.filter(id => id.startsWith('cover.'));
         const cover = covers.find(id => ['shutter', 'blind', 'shade'].includes(states.get(id)?.attributes?.device_class)) ?? covers[0];
-        const contactOpen = contact && states.get(contact)?.state === 'on';
+        const contactOpen = windowIsOpen(linked, states);
+        mesh.userData.windowOpen = contactOpen;
+        outline.visible = contactOpen;
+        highlight(mesh, mesh === pinned, mesh === pinned || mesh === hovered);
         const lowered = shutterFraction(states.get(cover)) * height;
-        mesh.material.color.set(contactOpen ? '#6fe9d2' : '#81c5ef');
+        mesh.material.color.set(contactOpen ? '#ff555d' : '#81c5ef');
         shutter.visible = lowered > .001;
         if (shutter.visible) {
           blind.scale.y = lowered;
