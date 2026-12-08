@@ -1,10 +1,10 @@
-# Haus in 3D für Home Assistant
+# 3D House View für Home Assistant
 
 Eine Home-Assistant-App für drehbare Hausmodelle. Fenster, Türen und Leuchten können einzeln ausgewählt und mit mehreren Home-Assistant-Entitäten verbunden werden. Ein Fenster kann zum Beispiel gleichzeitig den Kontaktsensor anzeigen und den Rollladen bedienen.
 
 ## Installation und Modell
 
-In Home Assistant unter **Einstellungen → Apps → App-Store → Repositories** `https://github.com/pquandel2-alt/haus-in-3d` hinzufügen. **Haus in 3D** installieren, starten und die Weboberfläche öffnen. Die App verwendet Home Assistant Ingress und steht Administratoren zur Verfügung.
+In Home Assistant unter **Einstellungen → Apps → App-Store → Repositories** `https://github.com/pquandel2-alt/haus-in-3d` hinzufügen. **3D House View** installieren, starten und die Weboberfläche öffnen. Die App verwendet Home Assistant Ingress und steht Administratoren zur Verfügung.
 
 Über **Modell importieren** eine `*.model.json` laden. Unter **Bearbeiten** kannst du Entitäten an ein Objekt hängen, eine neue Leuchte, Tür oder ein neues Fenster auf einer Fläche platzieren und anschließend Position, Höhe, Breite und Drehung anpassen. Unter **Modell exportieren** kannst du die Szene gemeinsam mit ihren Zuordnungen sichern.
 

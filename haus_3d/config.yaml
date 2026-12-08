@@ -1,5 +1,5 @@
-name: Haus in 3D
-version: '0.2.1'
+name: 3D House View
+version: '0.2.2'
 slug: haus_3d
 description: Drehbare Ansicht eines Hauses mit Home-Assistant-Geräten an den einzelnen Objekten
 url: https://github.com/pquandel2-alt/haus-in-3d
@@ -12,7 +12,7 @@ init: false
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:home-outline
-panel_title: Haus in 3D
+panel_title: 3D House View
 panel_admin: true
 homeassistant_api: true
 options:
