@@ -13,6 +13,8 @@ const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
 let roomSelection = null;
 let splitDraft = null;
+const localId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
 const splitNames = ['Esszimmer', 'Küche', 'Wohnzimmer'];
 let roomInfo = new Map();
 let states = new Map(), preview = false, stateSignature = '', saving = false;
@@ -247,7 +249,7 @@ async function placeSplitPoint(location) {
   cancelSplit();
   const next = structuredClone(model);
   const target = next.levels[draft.floor];
-  const ids = splitNames.map((name, i) => i === 2 ? draft.id : crypto.randomUUID());
+  const ids = splitNames.map((name, i) => i === 2 ? draft.id : localId());
   const occupied = new Set();
   target.floors = target.floors.flatMap(surface => {
     if (surface.binding !== draft.id || !['floor', 'floor plain'].includes(surface.material)) return [surface];
@@ -350,6 +352,7 @@ function renderSelection() {
       $('#place').textContent = 'Im Modell platzieren';
       splitDraft = { id, points: [], floor: null };
       viewer.place(true, id);
+      selection.hidden = true;
       announce('Tippe zuerst in die Mitte vom Esszimmer, dann Küche und Wohnzimmer.');
     }));
   }
@@ -360,7 +363,7 @@ function renderSelection() {
     const actions = node('div', '', 'actions');
     actions.append(button(custom ? 'Anzeige entfernen' : 'Wert anzeigen', () => {
       if (custom) replacement.status_cards = replacement.status_cards.filter(card => card.id !== custom.id);
-      else replacement.status_cards.push({ id: `pin:${crypto.randomUUID()}`, title: entityName(entity).slice(0, 90),
+      else replacement.status_cards.push({ id: `pin:${localId()}`, title: entityName(entity).slice(0, 90),
         anchor: id, offset: [30, -85], style: 'room', fields: [{ entity, label: '', attribute: null }] });
       void validateChanges();
     }), button('Entfernen', () => {
@@ -395,7 +398,7 @@ async function placeObject(location) {
   const next = structuredClone(model);
   const kind = $('#kind').value;
   const name = $('#kind').selectedOptions[0].textContent;
-  const id = crypto.randomUUID();
+  const id = localId();
   const size = { window: [1.05, 1.0], door: [.9, 2.0], light: [.38, .14] }[kind];
   const position = location.position.map(value => Math.round(value * 100) / 100);
   if (kind === 'light') position[1] = Math.max(position[1], 2.35);
