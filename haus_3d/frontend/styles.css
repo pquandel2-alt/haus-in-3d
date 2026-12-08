@@ -73,3 +73,12 @@ summary.room-device-summary::after{content:'›';font-size:1.08rem;color:#adc6de
 .room-device .entity{padding:7px 9px;border-top:1px solid #30415b}
 .room-device .entity:empty{display:none}
 .room-shared .room-device-summary{min-height:34px;padding:5px 8px;color:#b9c9dc}
+
+.shutter-art.shutter-draggable{width:clamp(100px,41%,146px);height:132px;touch-action:none;user-select:none;cursor:ns-resize}
+.shutter-draggable:focus-visible{outline:2px solid #67e8f9;outline-offset:3px}
+.shutter-draggable[aria-disabled=true]{cursor:wait}
+.shutter-draggable.dragging .shutter-slats{transition:none}
+.shutter-slats,.shutter-window,.shutter-grip{pointer-events:none}
+.shutter-grip{position:absolute;left:50%;top:clamp(9px,calc(100% - var(--cover-opening)),calc(100% - 9px));transform:translate(-50%,-50%);
+  width:34px;height:7px;border-radius:6px;border:1px solid #b9d1e5;background:#3d5d75;box-shadow:0 1px 5px #0008}
+.shutter-hint{margin-top:5px;font-size:.73rem;line-height:1.35;color:#bad2e8}
