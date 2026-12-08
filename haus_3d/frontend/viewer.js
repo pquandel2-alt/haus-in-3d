@@ -16,6 +16,12 @@ function shutterFraction(state) {
   return state.state === 'closed' ? 1 : 0;
 }
 
+function lampLevel(state) {
+  if (state?.state !== 'on') return 0;
+  const brightness = state.attributes?.brightness;
+  return Number.isFinite(brightness) ? Math.min(1, Math.max(.18, brightness / 255)) : 1;
+}
+
 export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => {}, floor = 'all' }) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -43,6 +49,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   const walls = [];
   const anchors = new Map();
   const windows = [];
+  const lamps = [];
   let visibleFloor = floor;
   let placing = false;
   let pinned = null;
@@ -206,9 +213,35 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
       pole.position.set(data.pole.origin[0], data.pole.height / 2, data.pole.origin[1]);
     }
   }
+  function registerLamp(mesh) {
+    const glow = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7), new THREE.ShaderMaterial({
+      uniforms: { strength: { value: 0 } },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform float strength;
+        varying vec2 vUv;
+        void main() {
+          float falloff = 1.0 - smoothstep(0.05, 0.5, distance(vUv, vec2(0.5)));
+          gl_FragColor = vec4(1.0, 0.69, 0.23, falloff * strength);
+        }`,
+      transparent: true, depthWrite: false, polygonOffset: true,
+      polygonOffsetFactor: -1, polygonOffsetUnits: -1, blending: THREE.AdditiveBlending,
+    }));
+    glow.position.set(mesh.position.x, .013, mesh.position.z);
+    glow.rotation.x = -Math.PI / 2;
+    glow.visible = false;
+    mesh.parent.add(glow);
+    lamps.push({ mesh, glow });
+  }
+
   for (const obj of model.objects ?? []) {
     const [width, height] = obj.size;
-    const [color, depth] = { window: ['#81c5ef', .075], door: ['#8192a3', .09], light: ['#e7c977', .14] }[obj.kind];
+    const [color, depth] = { window: ['#81c5ef', .075], door: ['#8192a3', .09], light: ['#9aa3ae', .14] }[obj.kind];
     const geometry = obj.kind === 'light'
       ? new THREE.CylinderGeometry(width / 2, width / 2, depth, 24)
       : new THREE.BoxGeometry(width, height, depth);
@@ -216,6 +249,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     mesh.position.fromArray(obj.position);
     mesh.rotation.y = THREE.MathUtils.degToRad(obj.angle);
     if (obj.kind === 'window') registerWindow(mesh, width, height, depth);
+    if (obj.kind === 'light') registerLamp(mesh);
   }
 
   scene.updateMatrixWorld(true);
@@ -264,8 +298,11 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     return ray.intersectObjects(candidates.filter(mesh => mesh.parent.visible), false)[0] ?? null;
   }
 
-  function highlight(mesh, fixed = false) {
-    if (mesh) mesh.material.emissive.set(fixed ? '#246780' : '#183945');
+  function highlight(mesh, fixed = false, active = true) {
+    if (!mesh) return;
+    const level = mesh.userData.lampLevel ?? 0;
+    mesh.material.emissive.set(active ? (fixed ? '#246780' : '#183945') : level ? '#e5a331' : 0);
+    mesh.material.emissiveIntensity = !active && level ? .6 + .5 * level : 1;
   }
   const cameraOffset = new THREE.Vector3(), wallCenter = new THREE.Vector3(), projected = new THREE.Vector3();
   function render() {
@@ -290,7 +327,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   renderer.domElement.addEventListener('pointerdown', (event) => { start = [event.clientX, event.clientY]; });
   renderer.domElement.addEventListener('pointermove', (event) => {
     if (event.buttons) return;
-    if (hovered && hovered !== pinned) hovered.material.emissive.set(0);
+    if (hovered && hovered !== pinned) highlight(hovered, false, false);
     if (placing) return;
     hovered = pick(event)?.object ?? null;
     if (hovered !== pinned) highlight(hovered);
@@ -298,7 +335,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     render();
   });
   renderer.domElement.addEventListener('pointerleave', () => {
-    if (hovered && hovered !== pinned) hovered.material.emissive.set(0);
+    if (hovered && hovered !== pinned) highlight(hovered, false, false);
     hovered = null;
     render();
   });
@@ -313,7 +350,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
         angle: Math.round(THREE.MathUtils.radToDeg(Math.atan2(normal.x, normal.z))) });
       return;
     }
-    if (pinned) pinned.material.emissive.set(0);
+    if (pinned) highlight(pinned, false, false);
     pinned = pick(event)?.object ?? null;
     highlight(pinned, true);
     onSelect(pinned?.userData.binding ?? null);
@@ -322,7 +359,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   function setFloor(floor) {
     visibleFloor = floor;
     for (const [level, group] of Object.entries(groups)) group.visible = visibleFloor === 'all' || level === visibleFloor;
-    if (pinned) pinned.material.emissive.set(0);
+    if (pinned) highlight(pinned, false, false);
     pinned = null;
     fit();
   }
@@ -332,6 +369,15 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
   return {
     setFloor, fit,
     setStates(states) {
+      for (const { mesh, glow } of lamps) {
+        const linked = model.bindings[mesh.userData.binding]?.entities ?? [];
+        const level = Math.max(0, ...linked.filter(id => id.startsWith('light.')).map(id => lampLevel(states.get(id))));
+        mesh.userData.lampLevel = level;
+        mesh.material.color.set(level ? '#ffdb77' : '#9aa3ae');
+        glow.visible = level > 0;
+        glow.material.uniforms.strength.value = .09 + .24 * level;
+        highlight(mesh, mesh === pinned, mesh === pinned || mesh === hovered);
+      }
       for (const { mesh, shutter, blind, seams, step, height } of windows) {
         const linked = model.bindings[mesh.userData.binding]?.entities ?? [];
         const contact = linked.find(id => id.startsWith('binary_sensor.'));
