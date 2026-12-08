@@ -337,7 +337,7 @@ export function showHouse({ viewport, model, onSelect, onPlace, onFrame = () => 
     const width = viewport.clientWidth, height = viewport.clientHeight;
     if (!width || !height) return;
     const aspect = width / height;
-    const vertical = Math.max(halfHeight, halfWidth / aspect) * 1.08;
+    const vertical = Math.max(halfHeight, halfWidth / aspect) * 1.035;
     camera.left = -vertical * aspect; camera.right = vertical * aspect;
     camera.top = vertical; camera.bottom = -vertical;
     camera.updateProjectionMatrix();
