@@ -4,7 +4,7 @@ const dateFormat = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: 'nu
 export function liveCards(layer, makeNode, onSelect) {
   let items = [];
   let projectAnchor;
-  let shown = true;
+  let shown = !layer.hidden;
 
   function layout() {
     if (!shown) return;
