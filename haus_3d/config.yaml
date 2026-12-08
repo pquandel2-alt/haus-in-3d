@@ -1,5 +1,5 @@
 name: Haus in 3D
-version: '0.2.0'
+version: '0.2.1'
 slug: haus_3d
 description: Drehbare Ansicht eines Hauses mit Home-Assistant-Geräten an den einzelnen Objekten
 url: https://github.com/pquandel2-alt/haus-in-3d
