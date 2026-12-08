@@ -1,5 +1,5 @@
 name: 3D House View
-version: '0.2.8'
+version: '0.2.9'
 slug: haus_3d
 description: Drehbare Ansicht eines Hauses mit Home-Assistant-Geräten an den einzelnen Objekten
 url: https://github.com/pquandel2-alt/haus-in-3d

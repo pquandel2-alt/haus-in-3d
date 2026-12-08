@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +63,13 @@ def authenticated_admin(user_id):
 
 
 ROOM_DOMAINS = {"light", "cover"}
+NON_ROOM_LIGHT = re.compile(r"display|bildschirm|speaker|satellite|satellit|alexa|amazon[_-]echo", re.I)
+
+
+def is_room_device(entity):
+    domain = entity.split(".", 1)[0]
+    return domain in ROOM_DOMAINS and not (domain == "light" and NON_ROOM_LIGHT.search(entity))
+
 ROOMS_TEMPLATE = """{%- set ns = namespace(items=[]) -%}
 {%- for area in areas() -%}
   {%- set ns.items = ns.items + [{"name": area_name(area), "entities": area_entities(area)}] -%}
@@ -87,8 +95,8 @@ def room_devices_map(model):
         if not matches and name == "wohnbereich":
             # An open-plan model floor can represent multiple areas in HA.
             matches = [area for area in areas if area["name"].strip().casefold() in {"wohnzimmer", "esszimmer", "küche"}]
-        local = [entity for entity in binding["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS]
-        mapped = {entity for area in matches for entity in area["entities"] if entity.split(".", 1)[0] in ROOM_DOMAINS}
+        local = [entity for entity in binding["entities"] if is_room_device(entity)]
+        mapped = {entity for area in matches for entity in area["entities"] if is_room_device(entity)}
         lights = {entity for entity in mapped | set(local) if entity.startswith("light.")}
         groups = {g["entity"] for g in registry["groups"] if g["members"] and set(g["members"]) <= lights}
         shared_lights = sorted(g["entity"] for g in registry["groups"]

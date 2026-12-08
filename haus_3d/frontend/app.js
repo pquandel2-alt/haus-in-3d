@@ -13,7 +13,15 @@ const numeric = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 let model, revision, viewer, selected, editing = false, drawing = false, floor = 'all';
 let roomSelection = null;
 const expandedRoomDevices = new Set();
-const roomDevice = id => ['light', 'cover'].includes(domain(id));
+function roomDevice(id) {
+  const state = states.get(id);
+  if (domain(id) === 'light') {
+    const name = `${id} ${state?.attributes?.friendly_name ?? ''}`;
+    return !/(?:display|bildschirm|speaker|satellite|satellit|alexa|amazon[ _-]echo)/i.test(name);
+  }
+  return domain(id) === 'cover' && !['awning', 'curtain', 'door', 'garage', 'gate', 'window']
+    .includes(state?.attributes?.device_class);
+}
 let splitDraft = null;
 const localId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   byte => byte.toString(16).padStart(2, '0')).join('');
