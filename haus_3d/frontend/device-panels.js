@@ -10,7 +10,6 @@ export function makeDeviceDesign(node, button, runAction) {
   function rangePanel({ initial, label, min = 0, render, actions }) {
     const group = node('div', '', 'range-panel');
     const header = node('div', '', 'range-header');
-    const caption = node('label', label);
     const meter = node('strong', `${initial} %`);
     const slider = document.createElement('input');
     slider.type = 'range'; slider.min = String(min); slider.max = '100'; slider.value = String(initial);
@@ -22,9 +21,8 @@ export function makeDeviceDesign(node, button, runAction) {
       render?.(value);
     };
     slider.addEventListener('input', applyValue);
-    caption.append(slider);
     header.append(node('span', label), meter);
-    group.append(header, caption, actions(() => Number(slider.value), (value) => {
+    group.append(header, slider, actions(() => Number(slider.value), (value) => {
       slider.value = String(value); applyValue();
     }));
     applyValue();
